@@ -1,0 +1,267 @@
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+
+import '../data/upload_service.dart';
+
+class UploadPage extends StatefulWidget {
+  const UploadPage({
+    required this.service,
+    required this.accessToken,
+    super.key,
+  });
+
+  final UploadService service;
+  final String? accessToken;
+
+  @override
+  State<UploadPage> createState() => _UploadPageState();
+}
+
+class _UploadPageState extends State<UploadPage> {
+  final _titleController = TextEditingController();
+  final _descriptionController = TextEditingController();
+  final _picker = ImagePicker();
+  XFile? _file;
+  CancelToken? _cancelToken;
+  String _stage = 'Pilih video untuk mulai';
+  String? _videoStatus;
+  String? _error;
+  double? _progress;
+  bool _uploading = false;
+
+  Future<void> _pickVideo() async {
+    try {
+      final file = await _picker.pickVideo(source: ImageSource.gallery);
+      if (file == null || !mounted) return;
+      setState(() {
+        _file = file;
+        _error = null;
+        _stage = 'Video siap diunggah';
+      });
+    } catch (_) {
+      if (mounted) setState(() => _error = 'Video tidak dapat dipilih.');
+    }
+  }
+
+  Future<void> _startUpload() async {
+    final token = widget.accessToken;
+    final file = _file;
+    final title = _titleController.text.trim();
+    if (token == null || token.isEmpty) {
+      setState(() => _error = 'Login diperlukan untuk upload.');
+      return;
+    }
+    if (file == null) {
+      setState(() => _error = 'Pilih video terlebih dahulu.');
+      return;
+    }
+    if (title.isEmpty) {
+      setState(() => _error = 'Judul video wajib diisi.');
+      return;
+    }
+
+    final cancelToken = CancelToken();
+    setState(() {
+      _uploading = true;
+      _cancelToken = cancelToken;
+      _progress = null;
+      _videoStatus = null;
+      _error = null;
+      _stage = 'Meminta upload URL...';
+    });
+    try {
+      final intent = await widget.service.createIntent(
+        title: title,
+        description: _descriptionController.text.trim(),
+        accessToken: token,
+      );
+      final size = await file.length();
+      if (size < intent.minSizeBytes || size > intent.maxSizeBytes) {
+        throw UploadException(
+          'Ukuran video harus antara ${_formatBytes(intent.minSizeBytes)} dan ${_formatBytes(intent.maxSizeBytes)}.',
+        );
+      }
+      if (!mounted || cancelToken.isCancelled) return;
+      setState(() {
+        _stage = 'Mengunggah ke storage...';
+        _progress = 0;
+      });
+      await widget.service.uploadToStorage(
+        intent: intent,
+        file: file,
+        cancelToken: cancelToken,
+        onProgress: (sent, total) {
+          if (mounted && total > 0) setState(() => _progress = sent / total);
+        },
+      );
+      if (!mounted || cancelToken.isCancelled) return;
+      setState(() {
+        _stage = 'Mengonfirmasi upload...';
+        _progress = 1;
+      });
+      final confirmation = await widget.service.confirm(
+        videoId: intent.videoId,
+        r2Key: intent.r2Key,
+        accessToken: token,
+      );
+      await _pollStatus(confirmation.videoId, token, cancelToken);
+    } on DioException catch (error) {
+      if (mounted && !CancelToken.isCancel(error)) {
+        _fail('Upload gagal pada koneksi storage.');
+      }
+    } on UploadException catch (error) {
+      if (mounted) _fail(error.message);
+    } catch (_) {
+      if (mounted) _fail('Upload gagal. Periksa koneksi dan coba lagi.');
+    } finally {
+      if (mounted && !cancelToken.isCancelled) {
+        setState(() {
+          _uploading = false;
+          _cancelToken = null;
+        });
+      }
+    }
+  }
+
+  Future<void> _pollStatus(
+    String videoId,
+    String token,
+    CancelToken cancelToken,
+  ) async {
+    while (mounted && !cancelToken.isCancelled) {
+      final status = await widget.service.status(
+        videoId: videoId,
+        accessToken: token,
+      );
+      if (!mounted || cancelToken.isCancelled) return;
+      if (status.status == 'FAILED') {
+        _fail('Pemrosesan video gagal di server. Silakan coba upload ulang.');
+        return;
+      }
+      setState(() {
+        _videoStatus = status.status;
+        _stage = status.status == 'READY'
+            ? 'Video siap ditonton'
+            : 'Worker sedang memproses video...';
+      });
+      if (status.status == 'READY') return;
+      await Future<void>.delayed(const Duration(seconds: 3));
+    }
+  }
+
+  void _cancelUpload() {
+    _cancelToken?.cancel('Upload dibatalkan oleh pengguna.');
+    if (mounted) {
+      setState(() {
+        _uploading = false;
+        _cancelToken = null;
+        _stage = 'Upload dibatalkan';
+      });
+    }
+  }
+
+  void _fail(String message) {
+    setState(() {
+      _uploading = false;
+      _cancelToken = null;
+      _error = message;
+      _stage = 'Upload gagal';
+    });
+  }
+
+  String _formatBytes(int bytes) {
+    if (bytes >= 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(0)} MB';
+    }
+    return '${(bytes / 1024).toStringAsFixed(0)} KB';
+  }
+
+  @override
+  void dispose() {
+    _cancelToken?.cancel('Halaman ditutup.');
+    _titleController.dispose();
+    _descriptionController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.accessToken == null || widget.accessToken!.isEmpty) {
+      return const Center(child: Text('Login diperlukan untuk upload video.'));
+    }
+    return SafeArea(
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(20, 28, 20, 32),
+        children: [
+          Text('CREATE', style: Theme.of(context).textTheme.labelLarge),
+          const SizedBox(height: 18),
+          Text(
+            'Bagikan momenmu',
+            style: Theme.of(context).textTheme.headlineMedium,
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            'Video dikirim langsung ke storage aman, lalu diproses worker MokiBox.',
+          ),
+          const SizedBox(height: 24),
+          OutlinedButton.icon(
+            onPressed: _uploading ? null : _pickVideo,
+            icon: const Icon(Icons.video_library_outlined),
+            label: Text(_file == null ? 'Pilih video' : _file!.name),
+          ),
+          const SizedBox(height: 16),
+          TextField(
+            controller: _titleController,
+            maxLength: 200,
+            decoration: const InputDecoration(
+              labelText: 'Judul',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _descriptionController,
+            maxLength: 5000,
+            maxLines: 3,
+            decoration: const InputDecoration(
+              labelText: 'Deskripsi (opsional)',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 8),
+          if (_progress != null) ...[
+            LinearProgressIndicator(value: _progress),
+            const SizedBox(height: 8),
+            Text('${(_progress! * 100).toStringAsFixed(0)}% terkirim'),
+          ],
+          const SizedBox(height: 8),
+          Text(
+            _videoStatus == null ? _stage : 'Status: $_videoStatus',
+            style: const TextStyle(fontWeight: FontWeight.w700),
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              _error!,
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          ],
+          const SizedBox(height: 20),
+          if (_uploading)
+            OutlinedButton.icon(
+              onPressed: _cancelUpload,
+              icon: const Icon(Icons.stop_circle_outlined),
+              label: const Text('Batalkan upload'),
+            )
+          else
+            FilledButton.icon(
+              onPressed: _startUpload,
+              icon: const Icon(Icons.cloud_upload_outlined),
+              label: const Text('Upload video'),
+            ),
+        ],
+      ),
+    );
+  }
+}
