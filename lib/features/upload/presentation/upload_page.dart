@@ -188,34 +188,41 @@ class _UploadPageState extends State<UploadPage> {
   @override
   Widget build(BuildContext context) {
     if (widget.accessToken == null || widget.accessToken!.isEmpty) {
-      return const Center(child: Text('Login diperlukan untuk upload video.'));
+      return const Center(child: Text('Masuk ke Sarang Moki 🍌 untuk mengunggah video.'));
     }
     return SafeArea(
       child: ListView(
         padding: const EdgeInsets.fromLTRB(20, 28, 20, 32),
         children: [
-          Text('CREATE', style: Theme.of(context).textTheme.labelLarge),
-          const SizedBox(height: 18),
+          Row(
+            children: [
+              const Text('🍌', style: TextStyle(fontSize: 18)),
+              const SizedBox(width: 8),
+              Text('KOTAK MOKI', style: Theme.of(context).textTheme.labelLarge),
+            ],
+          ),
+          const SizedBox(height: 14),
           Text(
-            'Bagikan momenmu',
+            'Unggah Video Rimba 🐒📹',
             style: Theme.of(context).textTheme.headlineMedium,
           ),
           const SizedBox(height: 8),
           const Text(
-            'Video dikirim langsung ke storage aman, lalu diproses worker MokiBox.',
+            'Bagikan keseruan videomu ke seluruh penjelajah MokiBox!',
           ),
           const SizedBox(height: 24),
           OutlinedButton.icon(
             onPressed: _uploading ? null : _pickVideo,
-            icon: const Icon(Icons.video_library_outlined),
-            label: Text(_file == null ? 'Pilih video' : _file!.name),
+            icon: const Text('🎬', style: TextStyle(fontSize: 18)),
+            label: Text(_file == null ? 'Pilih Video dari Galeri 🌴' : _file!.name),
           ),
           const SizedBox(height: 16),
           TextField(
             controller: _titleController,
             maxLength: 200,
             decoration: const InputDecoration(
-              labelText: 'Judul',
+              labelText: 'Judul Video Moki',
+              hintText: 'Tulis judul yang seru... 🍌',
               border: OutlineInputBorder(),
             ),
           ),
@@ -225,7 +232,8 @@ class _UploadPageState extends State<UploadPage> {
             maxLength: 5000,
             maxLines: 3,
             decoration: const InputDecoration(
-              labelText: 'Deskripsi (opsional)',
+              labelText: 'Deskripsi Video (opsional)',
+              hintText: 'Ceritakan kisah unik videomu di sini... 🐒',
               border: OutlineInputBorder(),
             ),
           ),
@@ -233,11 +241,11 @@ class _UploadPageState extends State<UploadPage> {
           if (_progress != null) ...[
             LinearProgressIndicator(value: _progress),
             const SizedBox(height: 8),
-            Text('${(_progress! * 100).toStringAsFixed(0)}% terkirim'),
+            Text('${(_progress! * 100).toStringAsFixed(0)}% terkirim 🍌'),
           ],
           const SizedBox(height: 8),
           Text(
-            _videoStatus == null ? _stage : 'Status: $_videoStatus',
+            _videoStatus == null ? _stage : 'Status: $_videoStatus 🐒',
             style: const TextStyle(fontWeight: FontWeight.w700),
           ),
           if (_error != null) ...[
@@ -252,13 +260,13 @@ class _UploadPageState extends State<UploadPage> {
             OutlinedButton.icon(
               onPressed: _cancelUpload,
               icon: const Icon(Icons.stop_circle_outlined),
-              label: const Text('Batalkan upload'),
+              label: const Text('Batalkan Upload ✋'),
             )
           else
             FilledButton.icon(
               onPressed: _startUpload,
-              icon: const Icon(Icons.cloud_upload_outlined),
-              label: const Text('Upload video'),
+              icon: const Text('🍌', style: TextStyle(fontSize: 18)),
+              label: const Text('Sebarkan ke Sarang Moki 📦'),
             ),
         ],
       ),

@@ -10,11 +10,11 @@ class UserSummary {
   });
 
   factory UserSummary.fromJson(Map<String, dynamic> json) => UserSummary(
-    id: json['id']?.toString() ?? '',
+    id: json['id']?.toString() ?? json['user_id']?.toString() ?? json['userId']?.toString() ?? '',
     username: json['username']?.toString() ?? '',
-    displayName: json['display_name']?.toString(),
-    avatarUrl: json['avatar_url']?.toString(),
-    isPrivate: json['is_private'] == true,
+    displayName: json['display_name']?.toString() ?? json['displayName']?.toString() ?? json['name']?.toString(),
+    avatarUrl: json['avatar_url']?.toString() ?? json['avatarUrl']?.toString() ?? json['picture']?.toString(),
+    isPrivate: json['is_private'] == true || json['isPrivate'] == true,
   );
 
   final String id;
@@ -44,26 +44,102 @@ class Video {
     this.user,
   });
 
-  factory Video.fromJson(Map<String, dynamic> json) => Video(
-    id: json['id']?.toString() ?? '',
-    userId: json['user_id']?.toString() ?? '',
-    title: json['title']?.toString(),
-    description: json['description']?.toString(),
-    durationSeconds: (json['duration_seconds'] as num?)?.toInt(),
-    status: json['status']?.toString() ?? 'UNKNOWN',
-    retryCount: (json['retry_count'] as num?)?.toInt() ?? 0,
-    likesCount: (json['likes_count'] as num?)?.toInt() ?? 0,
-    viewsCount: (json['views_count'] as num?)?.toInt() ?? 0,
-    commentsCount: (json['comments_count'] as num?)?.toInt() ?? 0,
-    createdAt: DateTime.tryParse(json['created_at']?.toString() ?? ''),
-    thumbnailUrl: json['thumbnail_url']?.toString(),
-    hlsPlaylistUrl: json['hls_playlist_url']?.toString(),
-    likedByMe: json['liked_by_me'] == true,
-    isOwner: json['is_owner'] == true,
-    user: (json['user'] is Map<String, dynamic>)
-        ? UserSummary.fromJson(json['user'] as Map<String, dynamic>)
-        : null,
-  );
+  factory Video.fromJson(Map<String, dynamic> json) {
+    final stats = json['stats'] is Map<String, dynamic>
+        ? json['stats'] as Map<String, dynamic>
+        : null;
+    final counts = json['counts'] is Map<String, dynamic>
+        ? json['counts'] as Map<String, dynamic>
+        : null;
+
+    final likes = (json['likes_count'] as num?)?.toInt() ??
+        (json['like_count'] as num?)?.toInt() ??
+        (json['likesCount'] as num?)?.toInt() ??
+        (json['likeCount'] as num?)?.toInt() ??
+        (json['likes'] as num?)?.toInt() ??
+        (stats?['likes_count'] as num?)?.toInt() ??
+        (stats?['likes'] as num?)?.toInt() ??
+        (counts?['likes_count'] as num?)?.toInt() ??
+        (counts?['likes'] as num?)?.toInt() ??
+        0;
+
+    final comments = (json['comments_count'] as num?)?.toInt() ??
+        (json['comment_count'] as num?)?.toInt() ??
+        (json['commentsCount'] as num?)?.toInt() ??
+        (json['commentCount'] as num?)?.toInt() ??
+        (json['comments'] as num?)?.toInt() ??
+        (stats?['comments_count'] as num?)?.toInt() ??
+        (stats?['comments'] as num?)?.toInt() ??
+        (counts?['comments_count'] as num?)?.toInt() ??
+        (counts?['comments'] as num?)?.toInt() ??
+        0;
+
+    final views = (json['views_count'] as num?)?.toInt() ??
+        (json['view_count'] as num?)?.toInt() ??
+        (json['viewsCount'] as num?)?.toInt() ??
+        (json['viewCount'] as num?)?.toInt() ??
+        (json['views'] as num?)?.toInt() ??
+        (stats?['views_count'] as num?)?.toInt() ??
+        (stats?['views'] as num?)?.toInt() ??
+        (counts?['views_count'] as num?)?.toInt() ??
+        (counts?['views'] as num?)?.toInt() ??
+        0;
+
+    final liked = json['liked_by_me'] == true ||
+        json['likedByMe'] == true ||
+        json['is_liked'] == true ||
+        json['isLiked'] == true ||
+        json['liked'] == true;
+
+    final owner = json['is_owner'] == true ||
+        json['isOwner'] == true ||
+        json['is_mine'] == true;
+
+    return Video(
+      id: json['id']?.toString() ?? '',
+      userId: json['user_id']?.toString() ?? json['userId']?.toString() ?? '',
+      title: json['title']?.toString(),
+      description: json['description']?.toString(),
+      durationSeconds: (json['duration_seconds'] as num?)?.toInt() ??
+          (json['durationSeconds'] as num?)?.toInt() ??
+          (json['duration'] as num?)?.toInt(),
+      status: json['status']?.toString() ?? 'UNKNOWN',
+      retryCount: (json['retry_count'] as num?)?.toInt() ?? 0,
+      likesCount: likes,
+      viewsCount: views,
+      commentsCount: comments,
+      createdAt: DateTime.tryParse(json['created_at']?.toString() ?? json['createdAt']?.toString() ?? ''),
+      thumbnailUrl: json['thumbnail_url']?.toString() ??
+          json['thumbnailUrl']?.toString() ??
+          json['cover_url']?.toString() ??
+          json['coverUrl']?.toString() ??
+          json['poster_url']?.toString() ??
+          json['posterUrl']?.toString() ??
+          json['poster']?.toString() ??
+          json['cover']?.toString() ??
+          json['thumbnail']?.toString() ??
+          json['preview_url']?.toString() ??
+          json['previewUrl']?.toString(),
+      hlsPlaylistUrl: json['hls_playlist_url']?.toString() ??
+          json['hlsPlaylistUrl']?.toString() ??
+          json['playlist_url']?.toString() ??
+          json['playlistUrl']?.toString() ??
+          json['playback_url']?.toString() ??
+          json['playbackUrl']?.toString() ??
+          json['stream_url']?.toString() ??
+          json['streamUrl']?.toString() ??
+          json['video_url']?.toString() ??
+          json['videoUrl']?.toString() ??
+          json['url']?.toString() ??
+          json['source_url']?.toString() ??
+          json['sourceUrl']?.toString(),
+      likedByMe: liked,
+      isOwner: owner,
+      user: (json['user'] is Map<String, dynamic>)
+          ? UserSummary.fromJson(json['user'] as Map<String, dynamic>)
+          : null,
+    );
+  }
 
   final String id;
   final String userId;

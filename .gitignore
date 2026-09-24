@@ -46,3 +46,22 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# Environment and Secret Files
+.env
+.env.*
+*.env
+!.env.example
+*.local
+
+# Android Keys and Secrets
+*.jks
+*.keystore
+key.properties
+google-services.json
+
+# iOS & macOS Keys and Secrets
+GoogleService-Info.plist
+**/ios/Flutter/ephemeral/
+**/macos/Flutter/ephemeral/
+

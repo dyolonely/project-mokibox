@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../profile/data/user_repository.dart';
+import '../../profile/presentation/profile_page.dart';
 import '../data/social_repository.dart';
 import '../models/social_models.dart';
 
@@ -8,10 +10,12 @@ class CommentsSheet extends StatefulWidget {
     required this.repository,
     required this.videoId,
     required this.accessToken,
+    this.userRepository,
     super.key,
   });
 
   final SocialRepository repository;
+  final UserRepository? userRepository;
   final String videoId;
   final String accessToken;
 
@@ -26,6 +30,7 @@ class _CommentsSheetState extends State<CommentsSheet> {
   String? _replyTo;
   bool _loading = true;
   bool _submitting = false;
+  int _newCommentsCount = 0;
   Object? _error;
 
   @override
@@ -80,11 +85,11 @@ class _CommentsSheetState extends State<CommentsSheet> {
       if (!mounted) return;
       setState(() {
         _comments.insert(0, comment);
+        _newCommentsCount++;
         _input.clear();
         _replyTo = null;
         _submitting = false;
       });
-      if (context.mounted) Navigator.of(context).pop(true);
     } catch (_) {
       if (!mounted) return;
       setState(() => _submitting = false);
@@ -112,6 +117,22 @@ class _CommentsSheetState extends State<CommentsSheet> {
     }
   }
 
+  void _openProfile(String? userId) {
+    if (userId == null || userId.isEmpty || widget.userRepository == null) {
+      return;
+    }
+    Navigator.of(context, rootNavigator: true).push(
+      MaterialPageRoute(
+        builder: (context) => ProfilePage(
+          repository: widget.userRepository!,
+          socialRepository: widget.repository,
+          accessToken: widget.accessToken,
+          userId: userId,
+        ),
+      ),
+    );
+  }
+
   @override
   void dispose() {
     _input.dispose();
@@ -119,59 +140,85 @@ class _CommentsSheetState extends State<CommentsSheet> {
   }
 
   @override
-  Widget build(BuildContext context) => SafeArea(
-    child: SizedBox(
-      height: MediaQuery.sizeOf(context).height * .78,
-      child: Column(
-        children: [
-          const Padding(
-            padding: EdgeInsets.all(16),
-            child: Text(
-              'Komentar',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
-            ),
-          ),
-          Expanded(child: _buildList()),
-          if (_replyTo != null)
-            ListTile(
-              dense: true,
-              title: const Text('Membalas komentar'),
-              trailing: IconButton(
-                icon: const Icon(Icons.close),
-                onPressed: () => setState(() => _replyTo = null),
+  Widget build(BuildContext context) => PopScope(
+    canPop: true,
+    onPopInvokedWithResult: (didPop, _) {
+      // Result handled if needed
+    },
+    child: SafeArea(
+      child: SizedBox(
+        height: MediaQuery.sizeOf(context).height * .78,
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Row(
+                    children: [
+                      Text('💬', style: TextStyle(fontSize: 18)),
+                      SizedBox(width: 8),
+                      Text(
+                        'Bisikan Moki',
+                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                      ),
+                    ],
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close),
+                    onPressed: () => Navigator.of(context).pop(_newCommentsCount),
+                  ),
+                ],
               ),
             ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-            child: Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _input,
-                    maxLength: 1000,
-                    textInputAction: TextInputAction.send,
-                    onSubmitted: (_) => _submit(),
-                    decoration: const InputDecoration(
-                      hintText: 'Tulis komentar...',
-                      counterText: '',
+            Expanded(child: _buildList()),
+            if (_replyTo != null)
+              ListTile(
+                dense: true,
+                title: const Text('Membalas bisikan Moki 🐒'),
+                trailing: IconButton(
+                  icon: const Icon(Icons.close),
+                  onPressed: () => setState(() => _replyTo = null),
+                ),
+              ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _input,
+                      maxLength: 1000,
+                      textInputAction: TextInputAction.send,
+                      onSubmitted: (_) => _submit(),
+                      decoration: const InputDecoration(
+                        hintText: 'Tulis bisikan di rimba... 🍌',
+                        counterText: '',
+                      ),
                     ),
                   ),
-                ),
-                IconButton(
-                  onPressed: _submitting ? null : _submit,
-                  icon: const Icon(Icons.send),
-                ),
-              ],
+                  const SizedBox(width: 8),
+                  IconButton.filled(
+                    onPressed: _submitting ? null : _submit,
+                    icon: const Text('🍌', style: TextStyle(fontSize: 18)),
+                    style: IconButton.styleFrom(
+                      backgroundColor: const Color(0xFFFFB800),
+                      foregroundColor: const Color(0xFF0F1513),
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     ),
   );
 
   Widget _buildList() {
     if (_loading && _comments.isEmpty) {
-      return const Center(child: CircularProgressIndicator());
+      return const Center(child: CircularProgressIndicator(color: Color(0xFFFFB800)));
     }
     if (_error != null && _comments.isEmpty) {
       return Center(
@@ -183,7 +230,16 @@ class _CommentsSheetState extends State<CommentsSheet> {
       );
     }
     if (_comments.isEmpty) {
-      return const Center(child: Text('Belum ada komentar.'));
+      return const Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('🐵', style: TextStyle(fontSize: 36)),
+            SizedBox(height: 8),
+            Text('Belum ada bisikan Moki di video ini. 🍌'),
+          ],
+        ),
+      );
     }
     return ListView.builder(
       itemCount: _comments.length + (_nextCursor == null ? 0 : 1),
@@ -191,16 +247,31 @@ class _CommentsSheetState extends State<CommentsSheet> {
         if (index == _comments.length) {
           return TextButton(
             onPressed: () => _loadComments(append: true),
-            child: const Text('Muat komentar lagi'),
+            child: const Text('Muat bisikan lagi 🐒'),
           );
         }
         final comment = _comments[index];
         final isReply = comment.parentId != null;
         return ListTile(
           contentPadding: EdgeInsets.only(left: isReply ? 44 : 16, right: 8),
-          title: Text(
-            '@${comment.user?.username ?? 'user'}',
-            style: const TextStyle(fontWeight: FontWeight.w700),
+          leading: GestureDetector(
+            onTap: () => _openProfile(comment.user?.id ?? comment.userId),
+            child: CircleAvatar(
+              backgroundColor: const Color(0xFF17201D),
+              backgroundImage: comment.user?.avatarUrl != null
+                  ? NetworkImage(comment.user!.avatarUrl!)
+                  : null,
+              child: comment.user?.avatarUrl == null
+                  ? const Text('🐵', style: TextStyle(fontSize: 16))
+                  : null,
+            ),
+          ),
+          title: GestureDetector(
+            onTap: () => _openProfile(comment.user?.id ?? comment.userId),
+            child: Text(
+              '@${comment.user?.username ?? 'moki'}',
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
           ),
           subtitle: Text(comment.content),
           trailing: PopupMenuButton<String>(
@@ -209,10 +280,10 @@ class _CommentsSheetState extends State<CommentsSheet> {
               if (value == 'delete') _delete(comment);
             },
             itemBuilder: (context) => const [
-              PopupMenuItem(value: 'reply', child: Text('Balas')),
+              PopupMenuItem(value: 'reply', child: Text('Balas 🐒')),
               PopupMenuItem(
                 value: 'delete',
-                child: Text('Hapus komentar sendiri'),
+                child: Text('Hapus bisikan sendiri'),
               ),
             ],
           ),

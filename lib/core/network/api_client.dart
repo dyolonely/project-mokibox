@@ -175,6 +175,10 @@ class ApiClient {
   }
 
   String _networkMessage(DioException error) {
+    final status = error.response?.statusCode;
+    if (status != null && status >= 500) {
+      return 'Server backend MokiBox sedang dalam gangguan atau perbaikan ($status Bad Gateway). Silakan coba lagi beberapa saat. 🐒';
+    }
     final requestUri = error.requestOptions.uri;
     final detail = error.message?.trim();
     final reason = switch (error.type) {

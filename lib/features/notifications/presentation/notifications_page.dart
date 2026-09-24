@@ -202,27 +202,28 @@ class _NotificationTile extends StatelessWidget {
     final text = switch (item.type) {
       'like' =>
         username == null
-            ? 'Seseorang menyukai videomu.'
-            : '@$username menyukai videomu.',
+            ? 'Seseorang memberi pisang 🍌 pada videomu.'
+            : '@$username memberi pisang 🍌 pada videomu.',
       'comment' =>
         username == null
-            ? 'Seseorang mengomentari videomu.'
-            : '@$username mengomentari videomu.',
+            ? 'Seseorang meninggalkan bisikan 💬 di videomu.'
+            : '@$username meninggalkan bisikan 💬 di videomu.',
       'follow' =>
         username == null
-            ? 'Seseorang mulai mengikutimu.'
-            : '@$username mulai mengikutimu.',
-      _ => 'Ada aktivitas baru di akunmu.',
+            ? 'Seseorang menjadi Rekan Moki 🐒 baru.'
+            : '@$username menjadi Rekan Moki 🐒 baru.',
+      _ => 'Ada kabar baru dari rimba MokiBox 🌴.',
     };
     return ListTile(
       leading: CircleAvatar(
-        child: Icon(
+        backgroundColor: const Color(0xFF17201D),
+        child: Text(
           item.type == 'like'
-              ? Icons.favorite
+              ? '🍌'
               : item.type == 'follow'
-              ? Icons.person_add
-              : Icons.notifications_none,
-          size: 18,
+              ? '🐒'
+              : '💬',
+          style: const TextStyle(fontSize: 18),
         ),
       ),
       title: Text(
@@ -234,8 +235,7 @@ class _NotificationTile extends StatelessWidget {
       subtitle: Text(_formatDate(item.createdAt)),
       tileColor: item.isRead
           ? null
-          : Theme.of(context).colorScheme.primaryContainer
-                .withValues(alpha: .22),
+          : const Color(0xFFFFB800).withValues(alpha: .12),
     );
   }
 

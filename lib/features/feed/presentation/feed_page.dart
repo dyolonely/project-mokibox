@@ -4,6 +4,8 @@ import 'package:video_player/video_player.dart';
 import '../../../core/network/api_error.dart';
 import '../data/feed_repository.dart';
 import '../models/video.dart';
+import '../../profile/data/user_repository.dart';
+import '../../profile/presentation/profile_page.dart';
 import '../../social/data/social_repository.dart';
 import '../../social/presentation/comments_sheet.dart';
 
@@ -11,12 +13,14 @@ class FeedPage extends StatefulWidget {
   const FeedPage({
     required this.repository,
     required this.socialRepository,
+    this.userRepository,
     this.accessToken,
     super.key,
   });
 
   final FeedRepository repository;
   final SocialRepository socialRepository;
+  final UserRepository? userRepository;
   final String? accessToken;
 
   @override
@@ -52,13 +56,11 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
     super.didUpdateWidget(oldWidget);
     final oldToken = oldWidget.accessToken;
     final newToken = widget.accessToken;
-    if ((oldToken == null || oldToken.isEmpty) &&
-        newToken != null &&
-        newToken.isNotEmpty) {
+    if (oldToken != newToken) {
       _resetFeed();
-      _loadNextPage();
-    } else if (newToken == null || newToken.isEmpty) {
-      _resetFeed();
+      if (newToken != null && newToken.isNotEmpty) {
+        _loadNextPage();
+      }
     }
   }
 
@@ -120,12 +122,22 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
   }
 
   Future<Object> _resolveNetworkError(Object error) async {
-    if (error is ApiError && error.statusCode == 401) {
-      return const ApiError(
-        statusCode: 401,
-        code: 'AUTH_REJECTED',
-        message: 'Token login ditolak server. Logout, hapus sesi lama, lalu login ulang.',
-      );
+    if (error is ApiError) {
+      if (error.statusCode == 401) {
+        return const ApiError(
+          statusCode: 401,
+          code: 'AUTH_REJECTED',
+          message: 'Token login ditolak server. Logout, hapus sesi lama, lalu login ulang.',
+        );
+      }
+      if (error.statusCode != null && error.statusCode! >= 500) {
+        return ApiError(
+          statusCode: error.statusCode,
+          code: 'SERVER_5XX_ERROR',
+          message:
+              'Server backend MokiBox (${error.statusCode} Bad Gateway) sedang mengalami gangguan. Silakan tekan Coba Lagi beberapa saat lagi. 🐒',
+        );
+      }
     }
     if (error is! ApiError || error.statusCode != null) return error;
     final reachable = await widget.repository.isServerReachable();
@@ -266,23 +278,47 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
   Future<void> _openComments(int index) async {
     final token = widget.accessToken;
     if (token == null || token.isEmpty) return;
-    final created = await showModalBottomSheet<bool>(
+    final result = await showModalBottomSheet<dynamic>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       builder: (context) => CommentsSheet(
         repository: widget.socialRepository,
+        userRepository: widget.userRepository,
         videoId: _videos[index].id,
         accessToken: token,
       ),
     );
-    if (created == true && mounted) {
+    if (!mounted) return;
+    if (result is int && result > 0) {
+      setState(
+        () => _videos[index] = _videos[index].copyWith(
+          commentsCount: _videos[index].commentsCount + result,
+        ),
+      );
+    } else if (result == true) {
       setState(
         () => _videos[index] = _videos[index].copyWith(
           commentsCount: _videos[index].commentsCount + 1,
         ),
       );
     }
+  }
+
+  void _openProfile(String? userId) {
+    if (userId == null || userId.isEmpty || widget.userRepository == null) {
+      return;
+    }
+    Navigator.of(context, rootNavigator: true).push(
+      MaterialPageRoute(
+        builder: (context) => ProfilePage(
+          repository: widget.userRepository!,
+          socialRepository: widget.socialRepository,
+          accessToken: widget.accessToken,
+          userId: userId,
+        ),
+      ),
+    );
   }
 
   void _pauseAll() {
@@ -317,15 +353,17 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
     if (widget.accessToken == null || widget.accessToken!.isEmpty) {
       return const _FeedMessage(
         icon: Icons.lock_outline,
-        title: 'Login diperlukan',
-        message: 'Feed MokiBox hanya tersedia setelah sesi Zitadel aktif.',
+        emoji: '🔒',
+        title: 'Masuk ke Hutan Moki',
+        message: 'Feed MokiBox hanya tersedia setelah login akun Moki.',
       );
     }
     if (_videos.isEmpty && _isLoading) {
       return const _FeedMessage(
         icon: Icons.hourglass_top,
-        title: 'Memuat feed...',
-        message: '',
+        emoji: '🍌',
+        title: 'Moki sedang mencari video...',
+        message: 'Menyiapkan tayangan seru untukmu...',
       );
     }
     if (_videos.isEmpty && _error != null) {
@@ -334,40 +372,93 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
           : 'Periksa koneksi lalu coba lagi.';
       return _FeedMessage(
         icon: Icons.cloud_off,
-        title: 'Feed belum dapat dimuat',
+        emoji: '🐒',
+        title: 'Hutan Moki terputus',
         message: errorMessage,
         action: FilledButton.icon(
           onPressed: _loadNextPage,
           icon: const Icon(Icons.refresh),
-          label: const Text('Coba lagi'),
+          label: const Text('Coba Lagi 🍌'),
         ),
       );
     }
     if (_videos.isEmpty) {
       return const _FeedMessage(
         icon: Icons.video_library_outlined,
-        title: 'Belum ada video',
-        message: '',
+        emoji: '🐵',
+        title: 'Hutan Moki Masih Sepi',
+        message: 'Jadilah Moki pertama yang mengunggah video seru ke Kotak Moki! 🍌📦',
       );
     }
-    return PageView.builder(
-      controller: _pageController,
-      scrollDirection: Axis.vertical,
-      itemCount: _videos.length,
-      onPageChanged: _onPageChanged,
-      itemBuilder: (context, index) => _VideoPage(
-        video: _videos[index],
-        controller: _players[index],
-        isActive: index == _activeIndex,
-        isMuted: _isMuted,
-        onToggleMute: _toggleMute,
-        onRetry: () => _initializePlayer(index),
-        onLike: () => _toggleLike(index),
-        onComment: () => _openComments(index),
-        onFollow: () => _toggleFollow(index),
-        isLiked: _videos[index].likedByMe,
-        isFollowing: _followStates[_videos[index].user?.id] ?? false,
-      ),
+    return Stack(
+      children: [
+        RefreshIndicator(
+          onRefresh: () async {
+            _resetFeed();
+            await _loadNextPage();
+          },
+          child: PageView.builder(
+            controller: _pageController,
+            scrollDirection: Axis.vertical,
+            physics: const AlwaysScrollableScrollPhysics(),
+            itemCount: _videos.length,
+            onPageChanged: _onPageChanged,
+            itemBuilder: (context, index) => _VideoPage(
+              video: _videos[index],
+              controller: _players[index],
+              isActive: index == _activeIndex,
+              isMuted: _isMuted,
+              onToggleMute: _toggleMute,
+              onRetry: () => _initializePlayer(index),
+              onLike: () => _toggleLike(index),
+              onComment: () => _openComments(index),
+              onFollow: () => _toggleFollow(index),
+              onOpenProfile: () =>
+                  _openProfile(_videos[index].user?.id ?? _videos[index].userId),
+              isLiked: _videos[index].likedByMe,
+              isFollowing: _followStates[_videos[index].user?.id] ?? false,
+            ),
+          ),
+        ),
+        // Top Brand Header Badge
+        Positioned(
+          top: MediaQuery.of(context).padding.top + 10,
+          left: 16,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: BoxDecoration(
+              color: Colors.black.withValues(alpha: 0.45),
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: const Color(0xFFFFB800).withValues(alpha: 0.4), width: 1),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('🐵', style: TextStyle(fontSize: 16)),
+                const SizedBox(width: 6),
+                const Text(
+                  'MokiBox',
+                  style: TextStyle(
+                    color: Color(0xFFFFB800),
+                    fontWeight: FontWeight.w900,
+                    fontSize: 14,
+                    letterSpacing: 0.5,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Container(
+                  width: 6,
+                  height: 6,
+                  decoration: const BoxDecoration(
+                    color: Color(0xFF10B981),
+                    shape: BoxShape.circle,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -383,6 +474,7 @@ class _VideoPage extends StatelessWidget {
     required this.onLike,
     required this.onComment,
     required this.onFollow,
+    required this.onOpenProfile,
     required this.isLiked,
     required this.isFollowing,
   });
@@ -396,8 +488,18 @@ class _VideoPage extends StatelessWidget {
   final VoidCallback onLike;
   final VoidCallback onComment;
   final VoidCallback onFollow;
+  final VoidCallback? onOpenProfile;
   final bool isLiked;
   final bool isFollowing;
+
+  void _togglePlayPause() {
+    if (controller == null || !controller!.value.isInitialized) return;
+    if (controller!.value.isPlaying) {
+      controller!.pause();
+    } else {
+      controller!.play();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -417,17 +519,71 @@ class _VideoPage extends StatelessWidget {
                 child: VideoPlayer(controller!),
               ),
             ),
+          // Fullscreen tap target for play/pause toggle
+          Positioned.fill(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: _togglePlayPause,
+              child: const SizedBox.expand(),
+            ),
+          ),
           if (controller == null && video.hlsPlaylistUrl != null)
-            const Center(child: CircularProgressIndicator(color: Colors.white)),
-          if (video.hlsPlaylistUrl == null)
             const Center(
-              child: Icon(
-                Icons.videocam_off_outlined,
-                color: Colors.white,
-                size: 56,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('🐵', style: TextStyle(fontSize: 32)),
+                  SizedBox(height: 8),
+                  CircularProgressIndicator(color: Color(0xFFFFB800)),
+                ],
               ),
             ),
-          const _VideoShade(),
+          if (video.hlsPlaylistUrl == null)
+            const Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('🐒', style: TextStyle(fontSize: 48)),
+                  SizedBox(height: 8),
+                  Text(
+                    'Video belum siap ditonton',
+                    style: TextStyle(color: Colors.white70),
+                  ),
+                ],
+              ),
+            ),
+          // Play indicator when paused
+          if (controller?.value.isInitialized == true)
+            ValueListenableBuilder<VideoPlayerValue>(
+              valueListenable: controller!,
+              builder: (context, value, _) {
+                if (!value.isPlaying) {
+                  return Center(
+                    child: GestureDetector(
+                      onTap: _togglePlayPause,
+                      child: Container(
+                        padding: const EdgeInsets.all(18),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF0F1513).withValues(alpha: 0.75),
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: const Color(0xFFFFB800).withValues(alpha: 0.6),
+                            width: 2,
+                          ),
+                        ),
+                        child: const Icon(
+                          Icons.play_arrow_rounded,
+                          size: 54,
+                          color: Color(0xFFFFB800),
+                        ),
+                      ),
+                    ),
+                  );
+                }
+                return const SizedBox.shrink();
+              },
+            ),
+          const IgnorePointer(child: _VideoShade()),
           Positioned(
             left: 20,
             right: 72,
@@ -435,11 +591,42 @@ class _VideoPage extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  '@${video.user?.username ?? 'unknown'}',
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.w700,
+                GestureDetector(
+                  onTap: onOpenProfile,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(2),
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          gradient: const LinearGradient(
+                            colors: [Color(0xFFFFB800), Color(0xFF10B981)],
+                          ),
+                        ),
+                        child: CircleAvatar(
+                          radius: 17,
+                          backgroundColor: const Color(0xFF17201D),
+                          backgroundImage: video.user?.avatarUrl != null
+                              ? NetworkImage(video.user!.avatarUrl!)
+                              : null,
+                          child: video.user?.avatarUrl == null
+                              ? const Text('🐵', style: TextStyle(fontSize: 16))
+                              : null,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        '@${video.user?.username ?? 'moki'}',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 16,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      const Text('🌴', style: TextStyle(fontSize: 13)),
+                    ],
                   ),
                 ),
                 if (video.title?.isNotEmpty == true) ...[
@@ -448,15 +635,18 @@ class _VideoPage extends StatelessWidget {
                     video.title!,
                     style: const TextStyle(
                       color: Colors.white,
-                      fontSize: 18,
+                      fontSize: 17,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
                 ],
-                const SizedBox(height: 8),
-                Text(
-                  '$userName  ·  ${video.likesCount} suka  ·  ${video.commentsCount} komentar',
-                  style: const TextStyle(color: Colors.white70),
+                const SizedBox(height: 6),
+                GestureDetector(
+                  onTap: onOpenProfile,
+                  child: Text(
+                    '$userName  ·  🍌 ${video.likesCount} suka  ·  💬 ${video.commentsCount}',
+                    style: const TextStyle(color: Colors.white70, fontSize: 13),
+                  ),
                 ),
               ],
             ),
@@ -467,24 +657,26 @@ class _VideoPage extends StatelessWidget {
             child: Column(
               children: [
                 _SocialButton(
-                  icon: isLiked ? Icons.favorite : Icons.favorite_border,
+                  emoji: '🍌',
                   label: '${video.likesCount}',
-                  color: isLiked ? Colors.redAccent : Colors.white,
-                  tooltip: isLiked ? 'Unlike video' : 'Like video',
+                  color: isLiked ? const Color(0xFFFFB800) : Colors.white,
+                  tooltip: isLiked ? 'Batal beri pisang' : 'Beri Pisang 🍌',
                   onPressed: onLike,
+                  isHighlight: isLiked,
                 ),
                 _SocialButton(
                   icon: Icons.mode_comment_outlined,
                   label: '${video.commentsCount}',
-                  tooltip: 'Buka komentar',
+                  tooltip: 'Komentar Moki 💬',
                   onPressed: onComment,
                 ),
                 _SocialButton(
                   icon: isFollowing
-                      ? Icons.person_remove_outlined
-                      : Icons.person_add_outlined,
-                  label: isFollowing ? 'Diikuti' : 'Ikuti',
-                  tooltip: isFollowing ? 'Berhenti mengikuti' : 'Ikuti kreator',
+                      ? Icons.check_circle_outline
+                      : Icons.person_add_alt_1_outlined,
+                  label: isFollowing ? 'Teman' : 'Ikuti 🐒',
+                  color: isFollowing ? const Color(0xFF10B981) : Colors.white,
+                  tooltip: isFollowing ? 'Berhenti mengikuti' : 'Ikuti Moki',
                   onPressed: onFollow,
                 ),
                 IconButton.filled(
@@ -497,8 +689,11 @@ class _VideoPage extends StatelessWidget {
                         ? Icons.refresh
                         : (isMuted ? Icons.volume_off : Icons.volume_up),
                   ),
-                  color: Colors.white,
-                  style: IconButton.styleFrom(backgroundColor: Colors.black54),
+                  color: const Color(0xFFFFB800),
+                  style: IconButton.styleFrom(
+                    backgroundColor: const Color(0xFF0F1513).withValues(alpha: 0.75),
+                    side: const BorderSide(color: Colors.white24, width: 0.5),
+                  ),
                 ),
               ],
             ),
@@ -512,8 +707,8 @@ class _VideoPage extends StatelessWidget {
                 controller!,
                 allowScrubbing: false,
                 colors: const VideoProgressColors(
-                  playedColor: Color(0xFFB7E35A),
-                  bufferedColor: Colors.white54,
+                  playedColor: Color(0xFFFFB800),
+                  bufferedColor: Color(0xFF10B981),
                   backgroundColor: Colors.white24,
                 ),
               ),
@@ -526,18 +721,22 @@ class _VideoPage extends StatelessWidget {
 
 class _SocialButton extends StatelessWidget {
   const _SocialButton({
-    required this.icon,
     required this.label,
     required this.onPressed,
     required this.tooltip,
+    this.icon,
+    this.emoji,
     this.color = Colors.white,
+    this.isHighlight = false,
   });
 
-  final IconData icon;
+  final IconData? icon;
+  final String? emoji;
   final String label;
   final VoidCallback onPressed;
   final String tooltip;
   final Color color;
+  final bool isHighlight;
 
   @override
   Widget build(BuildContext context) => Padding(
@@ -547,12 +746,28 @@ class _SocialButton extends StatelessWidget {
         IconButton(
           onPressed: onPressed,
           tooltip: tooltip,
-          icon: Icon(icon, color: color, size: 30),
+          icon: emoji != null
+              ? AnimatedContainer(
+                  duration: const Duration(milliseconds: 200),
+                  padding: const EdgeInsets.all(4),
+                  decoration: isHighlight
+                      ? BoxDecoration(
+                          color: const Color(0xFFFFB800).withValues(alpha: 0.25),
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: const Color(0xFFFFB800),
+                            width: 1.5,
+                          ),
+                        )
+                      : null,
+                  child: Text(emoji!, style: const TextStyle(fontSize: 24)),
+                )
+              : Icon(icon, color: color, size: 30),
         ),
         Text(
           label,
-          style: const TextStyle(
-            color: Colors.white,
+          style: TextStyle(
+            color: isHighlight ? const Color(0xFFFFB800) : Colors.white,
             fontSize: 11,
             fontWeight: FontWeight.w700,
           ),
@@ -571,7 +786,11 @@ class _VideoShade extends StatelessWidget {
       gradient: LinearGradient(
         begin: Alignment.topCenter,
         end: Alignment.bottomCenter,
-        colors: [Colors.transparent, Colors.transparent, Color(0xCC000000)],
+        colors: [
+          Color(0x33000000),
+          Colors.transparent,
+          Color(0xEE0B100E),
+        ],
       ),
     ),
   );
@@ -582,27 +801,30 @@ class _FeedMessage extends StatelessWidget {
     required this.icon,
     required this.title,
     required this.message,
+    this.emoji = '🐵',
     this.action,
   });
 
   final IconData icon;
+  final String emoji;
   final String title;
   final String message;
   final Widget? action;
 
   @override
   Widget build(BuildContext context) => ColoredBox(
-    color: const Color(0xFF111311),
+    color: const Color(0xFF0F1513),
     child: Center(
       child: Padding(
         padding: const EdgeInsets.all(32),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, color: const Color(0xFFB7E35A), size: 56),
-            const SizedBox(height: 20),
+            Text(emoji, style: const TextStyle(fontSize: 64)),
+            const SizedBox(height: 16),
             Text(
               title,
+              textAlign: TextAlign.center,
               style: const TextStyle(
                 color: Colors.white,
                 fontSize: 22,
@@ -614,10 +836,10 @@ class _FeedMessage extends StatelessWidget {
               Text(
                 message,
                 textAlign: TextAlign.center,
-                style: const TextStyle(color: Colors.white70),
+                style: const TextStyle(color: Colors.white70, fontSize: 14),
               ),
             ],
-            if (action != null) ...[const SizedBox(height: 20), action!],
+            if (action != null) ...[const SizedBox(height: 24), action!],
           ],
         ),
       ),
