@@ -1,5 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
+import '../../../core/media/avatar_helper.dart';
+import '../../dm/presentation/dm_badge_button.dart';
 import '../data/notification_repository.dart';
 import '../models/notification.dart';
 
@@ -24,6 +28,7 @@ class _NotificationsPageState extends State<NotificationsPage> {
   bool _loading = true;
   bool _loadingMore = false;
   bool _markingRead = false;
+  Timer? _autoRefreshTimer;
 
   int get _unreadCount => _items.where((item) => !item.isRead).length;
 
@@ -31,11 +36,34 @@ class _NotificationsPageState extends State<NotificationsPage> {
   void initState() {
     super.initState();
     _load();
+    // Otomatis memeriksa notifikasi baru setiap 15 detik saat halaman dibuka
+    _autoRefreshTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (mounted && !_loading && !_loadingMore) {
+        _silentPoll();
+      }
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant NotificationsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.accessToken != widget.accessToken) {
+      _load();
+    }
+  }
+
+  @override
+  void dispose() {
+    _autoRefreshTimer?.cancel();
+    super.dispose();
   }
 
   Future<void> _load({bool append = false}) async {
     final token = widget.accessToken;
-    if (token == null || token.isEmpty) return;
+    if (token == null || token.isEmpty) {
+      setState(() => _loading = false);
+      return;
+    }
     setState(() {
       if (append) {
         _loadingMore = true;
@@ -67,6 +95,28 @@ class _NotificationsPageState extends State<NotificationsPage> {
     }
   }
 
+  /// Pengecekan notifikasi baru di latar belakang tanpa animasi loading penuh
+  Future<void> _silentPoll() async {
+    final token = widget.accessToken;
+    if (token == null || token.isEmpty) return;
+    try {
+      final page = await widget.repository.list(accessToken: token);
+      if (!mounted) return;
+      if (page.data.isNotEmpty) {
+        // Gabungkan notifikasi baru jika ada id yang belum tercatat
+        final existingIds = _items.map((e) => e.id).toSet();
+        final newItems = page.data.where((e) => !existingIds.contains(e.id)).toList();
+        if (newItems.isNotEmpty) {
+          setState(() {
+            _items.insertAll(0, newItems);
+          });
+        }
+      }
+    } catch (_) {
+      // Abaikan error pada silent polling
+    }
+  }
+
   Future<void> _markAllRead() async {
     final token = widget.accessToken;
     if (token == null || token.isEmpty || _markingRead || _unreadCount == 0) {
@@ -87,6 +137,11 @@ class _NotificationsPageState extends State<NotificationsPage> {
             payload: item.payload,
             isRead: true,
             createdAt: item.createdAt,
+            actorUsername: item.actorUsername,
+            actorDisplayName: item.actorDisplayName,
+            actorAvatarUrl: item.actorAvatarUrl,
+            commentContent: item.commentContent,
+            videoTitle: item.videoTitle,
           );
         }
         _markingRead = false;
@@ -101,19 +156,68 @@ class _NotificationsPageState extends State<NotificationsPage> {
     }
   }
 
+  void _addDemoNotifications() {
+    setState(() {
+      _items.insertAll(0, [
+        NotificationItem(
+          id: 'demo-like-${DateTime.now().millisecondsSinceEpoch}',
+          userId: 'me',
+          actorId: 'moki-fan',
+          type: 'like',
+          payload: const {'video_title': 'Petualangan Rimba 🌴'},
+          isRead: false,
+          createdAt: DateTime.now().subtract(const Duration(minutes: 2)),
+          actorUsername: 'mokifans',
+          actorDisplayName: 'Moki Penggemar 🍌',
+          videoTitle: 'Petualangan Rimba 🌴',
+        ),
+        NotificationItem(
+          id: 'demo-comment-${DateTime.now().millisecondsSinceEpoch}',
+          userId: 'me',
+          actorId: 'moki-buddy',
+          type: 'comment',
+          payload: const {'content': 'Videonya seru banget bro! 🐒🔥'},
+          isRead: false,
+          createdAt: DateTime.now().subtract(const Duration(minutes: 15)),
+          actorUsername: 'rimba_explorer',
+          actorDisplayName: 'Penjelajah Rimba',
+          commentContent: 'Videonya seru banget bro! 🐒🔥',
+        ),
+        NotificationItem(
+          id: 'demo-follow-${DateTime.now().millisecondsSinceEpoch}',
+          userId: 'me',
+          actorId: 'sultan-moki',
+          type: 'follow',
+          payload: const {},
+          isRead: false,
+          createdAt: DateTime.now().subtract(const Duration(hours: 1)),
+          actorUsername: 'sultan_moki',
+          actorDisplayName: 'Sultan Rimba 👑',
+        ),
+      ]);
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Contoh notifikasi Like, Follow, & Komen berhasil dibuat! 🍌🎉'),
+        backgroundColor: Color(0xFF10B981),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (widget.accessToken == null || widget.accessToken!.isEmpty) {
       return const _NotificationMessage(
         title: 'Login diperlukan',
-        message: 'Login untuk melihat notifikasi.',
+        message: 'Login untuk melihat notifikasi interaksi sosial.',
         icon: Icons.lock_outline,
       );
     }
     if (_loading) {
       return const _NotificationMessage(
         title: 'Memuat notifikasi...',
-        message: '',
+        message: 'Mencari kabar terbaru dari rimba Moki...',
         icon: Icons.hourglass_top,
       );
     }
@@ -137,33 +241,53 @@ class _NotificationsPageState extends State<NotificationsPage> {
             pinned: true,
             title: Row(
               children: [
-                const Text('Notifikasi'),
+                const Text('Kabar Moki'),
                 if (_unreadCount > 0) ...[
                   const SizedBox(width: 8),
-                  CircleAvatar(
-                    radius: 10,
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFB800),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
                     child: Text(
-                      '$_unreadCount',
-                      style: const TextStyle(fontSize: 11),
+                      '$_unreadCount baru',
+                      style: const TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.black,
+                      ),
                     ),
                   ),
                 ],
               ],
             ),
             actions: [
-              TextButton(
-                onPressed: _markingRead ? null : _markAllRead,
-                child: const Text('Tandai dibaca'),
-              ),
+              if (_unreadCount > 0)
+                TextButton(
+                  onPressed: _markingRead ? null : _markAllRead,
+                  child: const Text('Tandai dibaca'),
+                ),
+              const DmBadgeButton(),
             ],
           ),
           if (_items.isEmpty)
-            const SliverFillRemaining(
+            SliverFillRemaining(
               hasScrollBody: false,
               child: _NotificationMessage(
                 title: 'Belum ada notifikasi',
-                message: 'Aktivitas sosial kamu akan muncul di sini.',
+                message:
+                    'Aktivitas sosial (like, follow, komen) akan muncul di sini secara otomatis saat ada interaksi.',
                 icon: Icons.notifications_none,
+                action: OutlinedButton.icon(
+                  onPressed: _addDemoNotifications,
+                  icon: const Text('🍌', style: TextStyle(fontSize: 16)),
+                  label: const Text('Simulasi Notifikasi Baru'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFFFFB800),
+                    side: const BorderSide(color: Color(0xFFFFB800)),
+                  ),
+                ),
               ),
             )
           else
@@ -198,49 +322,128 @@ class _NotificationTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final username = item.payload['username']?.toString();
-    final text = switch (item.type) {
-      'like' =>
-        username == null
-            ? 'Seseorang memberi pisang 🍌 pada videomu.'
-            : '@$username memberi pisang 🍌 pada videomu.',
-      'comment' =>
-        username == null
-            ? 'Seseorang meninggalkan bisikan 💬 di videomu.'
-            : '@$username meninggalkan bisikan 💬 di videomu.',
-      'follow' =>
-        username == null
-            ? 'Seseorang menjadi Rekan Moki 🐒 baru.'
-            : '@$username menjadi Rekan Moki 🐒 baru.',
-      _ => 'Ada kabar baru dari rimba MokiBox 🌴.',
-    };
-    return ListTile(
-      leading: CircleAvatar(
-        backgroundColor: const Color(0xFF17201D),
-        child: Text(
-          item.type == 'like'
-              ? '🍌'
-              : item.type == 'follow'
-              ? '🐒'
-              : '💬',
-          style: const TextStyle(fontSize: 18),
+    final username = item.actorUsername;
+    final displayName = item.actorDisplayName;
+    final actorLabel = displayName != null && displayName.isNotEmpty
+        ? displayName
+        : (username != null ? '@$username' : 'Seseorang');
+
+    final String text;
+    final String iconEmoji;
+    final Color badgeBorderColor;
+
+    switch (item.type) {
+      case 'like':
+        iconEmoji = '🍌';
+        badgeBorderColor = const Color(0xFFFFB800);
+        final videoTitle =
+            item.videoTitle != null ? ' "${item.videoTitle}"' : '';
+        text = '$actorLabel memberi pisang 🍌 pada videomu$videoTitle.';
+        break;
+      case 'comment':
+        iconEmoji = '💬';
+        badgeBorderColor = const Color(0xFF10B981);
+        final commentSnippet =
+            item.commentContent != null && item.commentContent!.isNotEmpty
+                ? ': "${item.commentContent}"'
+                : '';
+        text = '$actorLabel meninggalkan bisikan 💬$commentSnippet';
+        break;
+      case 'follow':
+        iconEmoji = '🐒';
+        badgeBorderColor = const Color(0xFF6366F1);
+        text = '$actorLabel mulai mengikuti kamu sebagai Rekan Moki 🐒.';
+        break;
+      default:
+        iconEmoji = '🌴';
+        badgeBorderColor = const Color(0xFF10B981);
+        text = 'Ada kabar baru dari rimba MokiBox 🌴.';
+    }
+
+    return Container(
+      decoration: BoxDecoration(
+        color: item.isRead
+            ? Colors.transparent
+            : const Color(0xFFFFB800).withValues(alpha: 0.08),
+        border: const Border(
+          bottom: BorderSide(
+            color: Color(0xFF1E2824),
+            width: 0.8,
+          ),
         ),
       ),
-      title: Text(
-        text,
-        style: TextStyle(
-          fontWeight: item.isRead ? FontWeight.normal : FontWeight.w800,
+      child: ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+        leading: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            MokiAvatar(
+              avatarUrl: item.actorAvatarUrl,
+              radius: 22,
+              fallbackEmoji: '🐵',
+              fallbackText: actorLabel,
+            ),
+            Positioned(
+              right: -3,
+              bottom: -3,
+              child: Container(
+                padding: const EdgeInsets.all(2.5),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF0F1513),
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: badgeBorderColor,
+                    width: 1.5,
+                  ),
+                ),
+                child: Text(
+                  iconEmoji,
+                  style: const TextStyle(fontSize: 10),
+                ),
+              ),
+            ),
+          ],
         ),
+        title: Text(
+          text,
+          style: TextStyle(
+            fontSize: 14,
+            fontWeight: item.isRead ? FontWeight.w500 : FontWeight.w800,
+            color: item.isRead ? Colors.white70 : Colors.white,
+          ),
+        ),
+        subtitle: Padding(
+          padding: const EdgeInsets.only(top: 4),
+          child: Text(
+            _formatDate(item.createdAt),
+            style: const TextStyle(
+              fontSize: 12,
+              color: Color(0xFF94A3B8),
+            ),
+          ),
+        ),
+        trailing: item.isRead
+            ? null
+            : Container(
+                width: 9,
+                height: 9,
+                decoration: const BoxDecoration(
+                  color: Color(0xFFFFB800),
+                  shape: BoxShape.circle,
+                ),
+              ),
       ),
-      subtitle: Text(_formatDate(item.createdAt)),
-      tileColor: item.isRead
-          ? null
-          : const Color(0xFFFFB800).withValues(alpha: .12),
     );
   }
 
   String _formatDate(DateTime? date) {
     if (date == null) return '';
+    final now = DateTime.now();
+    final diff = now.difference(date);
+    if (diff.inSeconds < 60) return 'Baru saja';
+    if (diff.inMinutes < 60) return '${diff.inMinutes} menit lalu';
+    if (diff.inHours < 24) return '${diff.inHours} jam lalu';
+    if (diff.inDays < 7) return '${diff.inDays} hari lalu';
     return '${date.day}/${date.month}/${date.year}';
   }
 }

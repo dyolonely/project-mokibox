@@ -9,19 +9,20 @@ endpoint yang sama seperti stack lokal:
 
 ```bash
 flutter run \
-	--dart-define=API_BASE_URL=http://mokiboxapi.binery.my.id \
-	--dart-define=OIDC_ISSUER_URL=http://auth.binery.my.id
+	--dart-define=API_BASE_URL=https://api.mokibox.my.id \
+	--dart-define=OIDC_ISSUER_URL=https://auth.mokibox.my.id
 ```
 
 Untuk release atau server publik, gunakan HTTPS:
 
 ```bash
 flutter build apk --release \
-	--dart-define=API_BASE_URL=https://mokiboxapi.binery.my.id \
-	--dart-define=OIDC_ISSUER_URL=https://auth.binery.my.id \
-	--dart-define=OIDC_CLIENT_ID=390946534633611267 \
-	--dart-define=OIDC_API_CLIENT_ID=390099117034020867 \
-	--dart-define=OIDC_API_PROJECT_ID=390099117033955331
+	--dart-define=API_BASE_URL=https://api.mokibox.my.id \
+	--dart-define=OIDC_ISSUER_URL=https://auth.mokibox.my.id \
+	--dart-define=OIDC_CLIENT_ID=392157075377090563 \
+	--dart-define=OIDC_APPLICATION_ID=392157075377025027 \
+	--dart-define=OIDC_API_CLIENT_ID=392147271896133635 \
+	--dart-define=OIDC_API_PROJECT_ID=392147270604222467
 ```
 
 Perangkat yang menjalankan app harus dapat me-resolve dan mengakses kedua

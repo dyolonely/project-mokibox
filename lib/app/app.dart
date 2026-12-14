@@ -2,44 +2,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
-import '../core/config/app_config.dart';
-import '../core/network/api_client.dart';
-import '../features/feed/data/feed_repository.dart';
-import '../features/feed/presentation/feed_page.dart';
 import '../features/auth/providers/auth_controller.dart';
-import '../features/social/data/social_repository.dart';
-import '../features/profile/data/user_repository.dart';
-import '../features/profile/presentation/profile_page.dart';
-import '../features/upload/data/upload_service.dart';
-import '../features/upload/presentation/upload_page.dart';
-import '../features/notifications/data/notification_repository.dart';
+import '../features/feed/presentation/feed_page.dart';
+import '../features/marketplace/presentation/marketplace_page.dart';
 import '../features/notifications/presentation/notifications_page.dart';
+import '../features/profile/presentation/profile_page.dart';
+import '../features/upload/presentation/upload_page.dart';
+import '../features/live/presentation/live_page.dart';
+import 'providers.dart';
 
-final appConfigProvider = Provider<AppConfig>(
-  (ref) => AppConfig.fromEnvironment(),
-);
-final apiClientProvider = Provider<ApiClient>(
-  (ref) => ApiClient(
-    ref.watch(appConfigProvider),
-    onUnauthorized: () =>
-        ref.read(authControllerProvider.notifier).refreshAccessToken(),
-  ),
-);
-final feedRepositoryProvider = Provider<FeedRepository>(
-  (ref) => FeedRepository(ref.watch(apiClientProvider)),
-);
-final socialRepositoryProvider = Provider<SocialRepository>(
-  (ref) => SocialRepository(ref.watch(apiClientProvider)),
-);
-final userRepositoryProvider = Provider<UserRepository>(
-  (ref) => UserRepository(ref.watch(apiClientProvider)),
-);
-final uploadServiceProvider = Provider<UploadService>(
-  (ref) => UploadService(ref.watch(apiClientProvider)),
-);
-final notificationRepositoryProvider = Provider<NotificationRepository>(
-  (ref) => NotificationRepository(ref.watch(apiClientProvider)),
-);
+export 'providers.dart';
 
 final appRouterProvider = Provider<GoRouter>(
   (ref) => GoRouter(
@@ -71,62 +43,131 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> {
   int _selectedIndex = 0;
+  int _feedRefreshKey = 0;
+  int _notificationRefreshKey = 0;
   int _profileRefreshKey = 0;
+
+  void _goToHome({bool refreshFeed = false}) {
+    setState(() {
+      _selectedIndex = 0;
+      if (refreshFeed) {
+        _feedRefreshKey++;
+      }
+    });
+  }
 
   @override
   Widget build(BuildContext context) => Scaffold(
     body: IndexedStack(
-      index: _selectedIndex,
+      index: _selectedIndex == 5 ? 5 : _selectedIndex,
       children: [
-        const _HomePage(),
-        const _CreatePage(),
-        const _NotificationsPage(),
+        _HomePage(key: ValueKey(_feedRefreshKey)),
+        _CreatePage(onUploadSuccess: () => _goToHome(refreshFeed: true)),
+        _NotificationsPage(key: ValueKey(_notificationRefreshKey)),
         _ProfilePage(key: ValueKey(_profileRefreshKey)),
+        const _MarketplaceTab(),
+        const _LiveTab(),
       ],
     ),
-    bottomNavigationBar: Container(
-      decoration: const BoxDecoration(
-        border: Border(
-          top: BorderSide(color: Color(0xFF1E2824), width: 1),
+    bottomNavigationBar: _MokiNavBar(
+      selectedIndex: _selectedIndex,
+      onSelected: (index) {
+        setState(() {
+          _selectedIndex = index;
+          if (index == 2) {
+            _notificationRefreshKey++;
+          } else if (index == 3) {
+            _profileRefreshKey++;
+          }
+        });
+      },
+    ),
+  );
+}
+
+class _MokiNavBar extends StatelessWidget {
+  const _MokiNavBar({required this.selectedIndex, required this.onSelected});
+
+  final int selectedIndex;
+  final ValueChanged<int> onSelected;
+
+  Widget _item(IconData icon, IconData activeIcon, String label, int index) {
+    final selected = selectedIndex == index;
+    return Expanded(
+      child: InkWell(
+        onTap: () => onSelected(index),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(
+              selected ? activeIcon : icon,
+              size: 26,
+              color: selected ? Colors.white : const Color(0xFF8A8A8A),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 10.5,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: selected ? Colors.white : const Color(0xFF8A8A8A),
+              ),
+            ),
+          ],
         ),
       ),
-      child: NavigationBar(
-        selectedIndex: _selectedIndex,
-        backgroundColor: const Color(0xFF0F1513),
-        indicatorColor: const Color(0xFFFFB800).withValues(alpha: 0.22),
-        elevation: 0,
-        height: 64,
-        labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
-        onDestinationSelected: (index) {
-          setState(() {
-            _selectedIndex = index;
-            if (index == 3) {
-              _profileRefreshKey++;
-            }
-          });
-        },
-        destinations: const [
-          NavigationDestination(
-            icon: Text('🌴', style: TextStyle(fontSize: 20)),
-            selectedIcon: Text('🌴', style: TextStyle(fontSize: 22)),
-            label: 'Jelajah',
-          ),
-          NavigationDestination(
-            icon: Text('🍌', style: TextStyle(fontSize: 20)),
-            selectedIcon: Text('🍌', style: TextStyle(fontSize: 22)),
-            label: 'Kotak Moki',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.notifications_none_rounded, color: Color(0xFF94A3B8)),
-            selectedIcon: Icon(Icons.notifications_rounded, color: Color(0xFFFFB800)),
-            label: 'Kabar Moki',
-          ),
-          NavigationDestination(
-            icon: Text('🐵', style: TextStyle(fontSize: 20)),
-            selectedIcon: Text('🐵', style: TextStyle(fontSize: 22)),
-            label: 'Profil Moki',
-          ),
-        ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => Container(
+    decoration: const BoxDecoration(
+      color: Colors.black,
+      border: Border(top: BorderSide(color: Color(0xFF1F1F1F), width: 0.5)),
+    ),
+    child: SafeArea(
+      top: false,
+      child: SizedBox(
+        height: 56,
+        child: Row(
+          children: [
+            _item(Icons.home_outlined, Icons.home_rounded, 'Beranda', 0),
+            _item(
+              Icons.storefront_outlined,
+              Icons.storefront_rounded,
+              'Pasar',
+              4,
+            ),
+            _item(Icons.wifi_tethering_outlined, Icons.wifi_tethering, 'Live', 5),
+            Expanded(
+              child: InkWell(
+                onTap: () => onSelected(1),
+                child: Center(
+                  child: Container(
+                    width: 46,
+                    height: 32,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFC6F432),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: const Icon(
+                      Icons.add_rounded,
+                      color: Colors.black,
+                      size: 26,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            _item(
+              Icons.notifications_none_rounded,
+              Icons.notifications_rounded,
+              'Notifikasi',
+              2,
+            ),
+            _item(Icons.person_outline_rounded, Icons.person_rounded, 'Profil', 3),
+          ],
+        ),
       ),
     ),
   );
@@ -148,11 +189,34 @@ class _HomePage extends ConsumerWidget {
 }
 
 class _CreatePage extends ConsumerWidget {
-  const _CreatePage({super.key});
+  const _CreatePage({this.onUploadSuccess});
+
+  final VoidCallback? onUploadSuccess;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) => UploadPage(
     service: ref.watch(uploadServiceProvider),
+    accessToken: ref.watch(authControllerProvider).asData?.value?.accessToken,
+    onUploadSuccess: onUploadSuccess,
+  );
+}
+
+class _LiveTab extends ConsumerWidget {
+  const _LiveTab();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) => LivePage(
+    repository: ref.watch(liveRepositoryProvider),
+    accessToken: ref.watch(authControllerProvider).asData?.value?.accessToken,
+  );
+}
+
+class _MarketplaceTab extends ConsumerWidget {
+  const _MarketplaceTab();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) => MarketplacePage(
+    repository: ref.watch(marketplaceRepositoryProvider),
     accessToken: ref.watch(authControllerProvider).asData?.value?.accessToken,
   );
 }
@@ -181,11 +245,14 @@ class _ProfilePage extends ConsumerWidget {
       repository: ref.watch(userRepositoryProvider),
       socialRepository: ref.watch(socialRepositoryProvider),
       accessToken: session.accessToken,
+      onLogout: () => ref.read(authControllerProvider.notifier).signOut(),
       onDeleteAccount: () async {
         await ref
             .read(userRepositoryProvider)
             .deleteAccount(session.accessToken);
-        await ref.read(authControllerProvider.notifier).clearLocalSession();
+        // Also end the Zitadel browser session so the deleted account
+        // isn't silently logged in again.
+        await ref.read(authControllerProvider.notifier).signOut();
       },
     );
   }
@@ -198,7 +265,7 @@ class _ProfilePageGate extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final auth = ref.watch(authControllerProvider);
     return ColoredBox(
-      color: const Color(0xFF0F1513),
+      color: Colors.black,
       child: Center(
         child: Padding(
           padding: const EdgeInsets.all(32),
@@ -208,15 +275,14 @@ class _ProfilePageGate extends ConsumerWidget {
               Container(
                 padding: const EdgeInsets.all(20),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFFFB800).withValues(alpha: 0.12),
+                  color: Colors.white10,
                   shape: BoxShape.circle,
-                  border: Border.all(color: const Color(0xFFFFB800).withValues(alpha: 0.3)),
                 ),
-                child: const Text('🐵', style: TextStyle(fontSize: 48)),
+                child: const Icon(Icons.play_circle_outline_rounded, size: 52, color: Colors.white),
               ),
               const SizedBox(height: 20),
               const Text(
-                'Selamat Datang di MokiBox!',
+                'Masuk ke MokiBox',
                 style: TextStyle(
                   color: Colors.white,
                   fontSize: 22,
@@ -226,7 +292,7 @@ class _ProfilePageGate extends ConsumerWidget {
               ),
               const SizedBox(height: 8),
               const Text(
-                'Komunitas video pendek si Moki yang seru dan lincah 🌴🍌',
+                'Tonton dan bagikan video pendek.',
                 style: TextStyle(color: Colors.white70, fontSize: 14),
                 textAlign: TextAlign.center,
               ),
@@ -245,13 +311,13 @@ class _ProfilePageGate extends ConsumerWidget {
                     : () => ref.read(authControllerProvider.notifier).signIn(),
                 style: FilledButton.styleFrom(
                   backgroundColor: const Color(0xFFFFB800),
-                  foregroundColor: const Color(0xFF0D1311),
+                  foregroundColor: Colors.black,
                   padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                 ),
-                icon: const Text('🍌', style: TextStyle(fontSize: 18)),
+                icon: const Icon(Icons.login_rounded, size: 20),
                 label: Text(
-                  auth.isLoading ? 'Menghubungkan...' : 'Masuk ke Sarang Moki',
+                  auth.isLoading ? 'Menghubungkan...' : 'Masuk',
                   style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
                 ),
               ),
@@ -265,22 +331,22 @@ class _ProfilePageGate extends ConsumerWidget {
 
 class MokiBoxTheme {
   static ThemeData get light {
-    const bananaGold = Color(0xFFFFB800);
-    const jungleDark = Color(0xFF0F1513);
-    const jungleCard = Color(0xFF17201D);
+    const bananaGold = Color(0xFFC6F432);
+    const jungleDark = Color(0xFF000000);
+    const jungleCard = Color(0xFF121212);
 
     return ThemeData(
       brightness: Brightness.dark,
       colorScheme: ColorScheme.fromSeed(
         seedColor: bananaGold,
         primary: bananaGold,
-        secondary: const Color(0xFF10B981),
+        secondary: const Color(0xFFFF3B5C),
         surface: jungleCard,
         brightness: Brightness.dark,
       ),
       scaffoldBackgroundColor: jungleDark,
       navigationBarTheme: NavigationBarThemeData(
-        backgroundColor: const Color(0xFF0F1513),
+        backgroundColor: Colors.black,
         indicatorColor: bananaGold.withValues(alpha: 0.2),
         labelTextStyle: WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.selected)) {
@@ -299,7 +365,7 @@ class MokiBoxTheme {
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: const Color(0xFF1B2420),
+        fillColor: const Color(0xFF1A1A1A),
         hintStyle: const TextStyle(color: Colors.white38),
         labelStyle: const TextStyle(color: Colors.white70),
         border: OutlineInputBorder(
@@ -318,26 +384,26 @@ class MokiBoxTheme {
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
           backgroundColor: bananaGold,
-          foregroundColor: const Color(0xFF0F1513),
+          foregroundColor: Colors.black,
           minimumSize: const Size(48, 48),
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(8),
           ),
           textStyle: const TextStyle(fontWeight: FontWeight.w800),
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
-          foregroundColor: bananaGold,
-          side: const BorderSide(color: Color(0xFF2C3B34)),
+          foregroundColor: Colors.white,
+          side: const BorderSide(color: Color(0xFF333333)),
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(8),
           ),
         ),
       ),
       snackBarTheme: const SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
-        backgroundColor: Color(0xFF1B2420),
+        backgroundColor: Color(0xFF1A1A1A),
         contentTextStyle: TextStyle(color: Colors.white),
         showCloseIcon: true,
       ),

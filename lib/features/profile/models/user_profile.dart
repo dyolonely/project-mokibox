@@ -49,9 +49,12 @@ class UserProfile {
     return UserProfile(
       id: json['id']?.toString() ?? '',
       username: json['username']?.toString() ?? '',
-      displayName: json['display_name']?.toString() ??
-          json['displayName']?.toString() ??
-          json['name']?.toString(),
+      displayName: () {
+        final val = json['display_name']?.toString() ??
+            json['displayName']?.toString() ??
+            json['name']?.toString();
+        return (val != null && val.trim().isNotEmpty) ? val.trim() : null;
+      }(),
       bio: json['bio']?.toString(),
       avatarUrl: json['avatar_url']?.toString() ??
           json['avatarUrl']?.toString() ??

@@ -1,3 +1,6 @@
+import 'package:cross_file/cross_file.dart';
+import 'package:dio/dio.dart';
+
 import '../../../core/network/api_client.dart';
 import '../../../core/network/api_envelope.dart';
 import '../../feed/models/video.dart';
@@ -53,19 +56,112 @@ class UserRepository {
     bool? isPrivate,
   }) async {
     final data = <String, dynamic>{};
-    if (displayName != null) data['display_name'] = displayName;
-    if (bio != null) data['bio'] = bio;
-    if (avatarUrl != null) data['avatar_url'] = avatarUrl;
-    if (isPrivate != null) data['is_private'] = isPrivate;
-    final response = await _apiClient.put(
-      '/api/users/me',
+    if (displayName != null && displayName.trim().isNotEmpty) {
+      data['display_name'] = displayName.trim();
+    }
+    if (bio != null && bio.trim().isNotEmpty) {
+      data['bio'] = bio.trim();
+    }
+    if (avatarUrl != null && avatarUrl.trim().isNotEmpty) {
+      data['avatar_url'] = avatarUrl.trim();
+    }
+    if (isPrivate != null) {
+      data['is_private'] = isPrivate;
+    }
+
+    try {
+      final response = await _apiClient.put(
+        '/api/users/me',
+        accessToken: accessToken,
+        data: data,
+      );
+      return ApiEnvelope.fromJson(
+        response.data as Map<String, dynamic>,
+        (value) => UserProfile.fromJson(value as Map<String, dynamic>),
+      ).data;
+    } on DioException catch (e) {
+      // Fallback jika backend mengharapkan field 'name' atau 'displayName'
+      if ((e.response?.statusCode == 400 || e.response?.statusCode == 422) &&
+          displayName != null &&
+          displayName.trim().isNotEmpty) {
+        try {
+          final fallbackData = Map<String, dynamic>.from(data);
+          fallbackData.remove('display_name');
+          fallbackData['name'] = displayName.trim();
+          final res = await _apiClient.put(
+            '/api/users/me',
+            accessToken: accessToken,
+            data: fallbackData,
+          );
+          return ApiEnvelope.fromJson(
+            res.data as Map<String, dynamic>,
+            (value) => UserProfile.fromJson(value as Map<String, dynamic>),
+          ).data;
+        } catch (_) {
+          // Lanjut rethrow error asli jika fallback gagal
+        }
+      }
+      rethrow;
+    }
+  }
+
+  /// Upload foto profil via alur R2: upload-intent -> PUT file -> confirm.
+  /// Mengembalikan avatar_url aktif; melempar exception jika gagal.
+  Future<String?> uploadAvatar({
+    required XFile file,
+    required String accessToken,
+  }) async {
+    final bytes = await file.readAsBytes();
+    final name = file.name.toLowerCase();
+    final contentType = (file.mimeType != null && file.mimeType!.startsWith('image/'))
+        ? file.mimeType!
+        : name.endsWith('.png')
+            ? 'image/png'
+            : name.endsWith('.webp')
+                ? 'image/webp'
+                : 'image/jpeg';
+
+    Map<String, dynamic> unwrap(dynamic body) {
+      final map = Map<String, dynamic>.from(body as Map);
+      return map['data'] is Map ? Map<String, dynamic>.from(map['data'] as Map) : map;
+    }
+
+    final intentResponse = await _apiClient.post(
+      '/api/users/me/avatar/upload-intent',
       accessToken: accessToken,
-      data: data,
+      data: {'content_type': contentType},
     );
-    return ApiEnvelope.fromJson(
-      response.data as Map<String, dynamic>,
-      (value) => UserProfile.fromJson(value as Map<String, dynamic>),
-    ).data;
+    final intent = unwrap(intentResponse.data);
+    final uploadUrl = intent['upload_url']?.toString() ?? '';
+    final avatarKey = intent['avatar_key']?.toString() ?? '';
+    if (uploadUrl.isEmpty || avatarKey.isEmpty) {
+      throw Exception('Respons upload-intent avatar tidak valid.');
+    }
+    final headers = <String, String>{
+      for (final e in ((intent['upload_headers'] as Map?) ?? {}).entries)
+        e.key.toString(): e.value.toString(),
+    };
+    if (!headers.keys.any((k) => k.toLowerCase() == 'content-type')) {
+      headers['Content-Type'] = contentType;
+    }
+
+    final putResponse = await _apiClient.putExternalFile(
+      url: uploadUrl,
+      stream: Stream.value(bytes),
+      length: bytes.length,
+      headers: headers,
+    );
+    final status = putResponse.statusCode ?? 0;
+    if (status < 200 || status >= 300) {
+      throw Exception('Upload foto ke storage gagal ($status).');
+    }
+
+    final confirmResponse = await _apiClient.post(
+      '/api/users/me/avatar/confirm',
+      accessToken: accessToken,
+      data: {'avatar_key': avatarKey},
+    );
+    return unwrap(confirmResponse.data)['avatar_url']?.toString();
   }
 
   Future<PaginatedResponse<Video>> getVideos({

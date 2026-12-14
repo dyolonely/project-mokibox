@@ -114,6 +114,8 @@ class AuthService {
           ),
         );
       }
+    } catch (_) {
+      // Browser logout cancelled/failed: still clear the local session.
     } finally {
       await _sessions.clear();
     }

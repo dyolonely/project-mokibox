@@ -10,10 +10,20 @@ class UserSummary {
   });
 
   factory UserSummary.fromJson(Map<String, dynamic> json) => UserSummary(
-    id: json['id']?.toString() ?? json['user_id']?.toString() ?? json['userId']?.toString() ?? '',
+    id:
+        json['id']?.toString() ??
+        json['user_id']?.toString() ??
+        json['userId']?.toString() ??
+        '',
     username: json['username']?.toString() ?? '',
-    displayName: json['display_name']?.toString() ?? json['displayName']?.toString() ?? json['name']?.toString(),
-    avatarUrl: json['avatar_url']?.toString() ?? json['avatarUrl']?.toString() ?? json['picture']?.toString(),
+    displayName:
+        json['display_name']?.toString() ??
+        json['displayName']?.toString() ??
+        json['name']?.toString(),
+    avatarUrl:
+        json['avatar_url']?.toString() ??
+        json['avatarUrl']?.toString() ??
+        json['picture']?.toString(),
     isPrivate: json['is_private'] == true || json['isPrivate'] == true,
   );
 
@@ -52,7 +62,8 @@ class Video {
         ? json['counts'] as Map<String, dynamic>
         : null;
 
-    final likes = (json['likes_count'] as num?)?.toInt() ??
+    final likes =
+        (json['likes_count'] as num?)?.toInt() ??
         (json['like_count'] as num?)?.toInt() ??
         (json['likesCount'] as num?)?.toInt() ??
         (json['likeCount'] as num?)?.toInt() ??
@@ -63,7 +74,8 @@ class Video {
         (counts?['likes'] as num?)?.toInt() ??
         0;
 
-    final comments = (json['comments_count'] as num?)?.toInt() ??
+    final comments =
+        (json['comments_count'] as num?)?.toInt() ??
         (json['comment_count'] as num?)?.toInt() ??
         (json['commentsCount'] as num?)?.toInt() ??
         (json['commentCount'] as num?)?.toInt() ??
@@ -74,7 +86,8 @@ class Video {
         (counts?['comments'] as num?)?.toInt() ??
         0;
 
-    final views = (json['views_count'] as num?)?.toInt() ??
+    final views =
+        (json['views_count'] as num?)?.toInt() ??
         (json['view_count'] as num?)?.toInt() ??
         (json['viewsCount'] as num?)?.toInt() ??
         (json['viewCount'] as num?)?.toInt() ??
@@ -85,13 +98,15 @@ class Video {
         (counts?['views'] as num?)?.toInt() ??
         0;
 
-    final liked = json['liked_by_me'] == true ||
+    final liked =
+        json['liked_by_me'] == true ||
         json['likedByMe'] == true ||
         json['is_liked'] == true ||
         json['isLiked'] == true ||
         json['liked'] == true;
 
-    final owner = json['is_owner'] == true ||
+    final owner =
+        json['is_owner'] == true ||
         json['isOwner'] == true ||
         json['is_mine'] == true;
 
@@ -100,7 +115,8 @@ class Video {
       userId: json['user_id']?.toString() ?? json['userId']?.toString() ?? '',
       title: json['title']?.toString(),
       description: json['description']?.toString(),
-      durationSeconds: (json['duration_seconds'] as num?)?.toInt() ??
+      durationSeconds:
+          (json['duration_seconds'] as num?)?.toInt() ??
           (json['durationSeconds'] as num?)?.toInt() ??
           (json['duration'] as num?)?.toInt(),
       status: json['status']?.toString() ?? 'UNKNOWN',
@@ -108,8 +124,11 @@ class Video {
       likesCount: likes,
       viewsCount: views,
       commentsCount: comments,
-      createdAt: DateTime.tryParse(json['created_at']?.toString() ?? json['createdAt']?.toString() ?? ''),
-      thumbnailUrl: json['thumbnail_url']?.toString() ??
+      createdAt: DateTime.tryParse(
+        json['created_at']?.toString() ?? json['createdAt']?.toString() ?? '',
+      ),
+      thumbnailUrl:
+          json['thumbnail_url']?.toString() ??
           json['thumbnailUrl']?.toString() ??
           json['cover_url']?.toString() ??
           json['coverUrl']?.toString() ??
@@ -120,7 +139,8 @@ class Video {
           json['thumbnail']?.toString() ??
           json['preview_url']?.toString() ??
           json['previewUrl']?.toString(),
-      hlsPlaylistUrl: json['hls_playlist_url']?.toString() ??
+      hlsPlaylistUrl:
+          json['hls_playlist_url']?.toString() ??
           json['hlsPlaylistUrl']?.toString() ??
           json['playlist_url']?.toString() ??
           json['playlistUrl']?.toString() ??

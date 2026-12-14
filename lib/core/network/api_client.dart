@@ -3,6 +3,9 @@ import 'package:dio/dio.dart';
 import '../config/app_config.dart';
 import 'api_error.dart';
 
+const String kAndroidUserAgent =
+    'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
+
 class ApiClient {
   ApiClient(AppConfig config, {this.onUnauthorized})
     : _dio = Dio(
@@ -11,7 +14,10 @@ class ApiClient {
           connectTimeout: const Duration(seconds: 15),
           receiveTimeout: const Duration(seconds: 30),
           sendTimeout: const Duration(seconds: 30),
-          headers: const {'Accept': 'application/json'},
+          headers: const {
+            'User-Agent': kAndroidUserAgent,
+            'Accept': '*/*',
+          },
         ),
       );
 
@@ -71,6 +77,18 @@ class ApiClient {
     );
   }
 
+  Future<Response<dynamic>> patch(
+    String path, {
+    Object? data,
+    String? accessToken,
+  }) {
+    return _request(
+      (token) =>
+          _dio.patch<dynamic>(path, data: data, options: _authOptions(token)),
+      accessToken: accessToken,
+    );
+  }
+
   Future<Response<dynamic>> delete(String path, {String? accessToken}) {
     return _request(
       (token) => _dio.delete<dynamic>(path, options: _authOptions(token)),
@@ -102,8 +120,14 @@ class ApiClient {
   }
 
   Options _authOptions(String? accessToken) {
-    if (accessToken == null || accessToken.isEmpty) return Options();
-    return Options(headers: {'Authorization': 'Bearer $accessToken'});
+    final headers = <String, dynamic>{
+      'User-Agent': kAndroidUserAgent,
+      'Accept': '*/*',
+    };
+    if (accessToken != null && accessToken.isNotEmpty) {
+      headers['Authorization'] = 'Bearer $accessToken';
+    }
+    return Options(headers: headers);
   }
 
   Future<Response<dynamic>> _request(
@@ -118,6 +142,12 @@ class ApiClient {
       try {
         return await request(token);
       } on DioException catch (error) {
+        // Hentikan retry loop jika terkena rate limit 429 (Too Many Requests)
+        if (error.response?.statusCode == 429) {
+          lastError = error;
+          break;
+        }
+
         if (!refreshed &&
             token != null &&
             token.isNotEmpty &&
@@ -147,6 +177,7 @@ class ApiClient {
   };
 
   ApiError _toApiError(DioException error) {
+    final statusCode = error.response?.statusCode;
     final responseData = error.response?.data;
     final rawError = responseData is Map<String, dynamic>
         ? responseData['error']
@@ -166,12 +197,45 @@ class ApiClient {
         }
       }
     }
+
+    if (statusCode == 429) {
+      final retryAfterRaw = error.response?.headers.value('retry-after');
+      final retrySeconds = int.tryParse(retryAfterRaw ?? '');
+      final retryMessage = retrySeconds != null && retrySeconds > 0
+          ? 'Terlalu banyak permintaan (Rate Limit 429). Silakan tunggu $retrySeconds detik sebelum mencoba lagi.'
+          : 'Terlalu banyak permintaan (Rate Limit 429). Silakan tunggu beberapa saat lalu coba lagi.';
+      return ApiError(
+        statusCode: 429,
+        code: errorMap?['code']?.toString() ?? 'TOO_MANY_REQUESTS',
+        message: errorMap?['message']?.toString() ?? retryMessage,
+        details: details,
+        requestInfo: _requestInfo(error),
+        retryAfter: retrySeconds,
+      );
+    }
+
     return ApiError(
-      statusCode: error.response?.statusCode,
+      statusCode: statusCode,
       code: errorMap?['code']?.toString() ?? 'NETWORK_ERROR',
       message: errorMap?['message']?.toString() ?? _networkMessage(error),
       details: details,
+      requestInfo: _requestInfo(error),
     );
+  }
+
+  String _requestInfo(DioException error) {
+    final uri = error.requestOptions.uri;
+    final apiUri = Uri.parse(_dio.options.baseUrl);
+    final target = uri.host == apiUri.host
+        ? Uri(
+            scheme: uri.scheme,
+            host: uri.host,
+            port: uri.hasPort ? uri.port : null,
+            path: uri.path,
+          ).toString()
+        : uri.host;
+    final status = error.response?.statusCode;
+    return '${error.requestOptions.method} $target${status == null ? '' : ' (HTTP $status)'}';
   }
 
   String _networkMessage(DioException error) {

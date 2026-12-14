@@ -65,3 +65,9 @@ GoogleService-Info.plist
 **/ios/Flutter/ephemeral/
 **/macos/Flutter/ephemeral/
 
+# Local AI / Node tooling
+.opencode/
+opencode.jsonc
+package-lock.json
+
+

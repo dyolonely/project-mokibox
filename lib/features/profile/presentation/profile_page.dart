@@ -1,6 +1,16 @@
+
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:image_cropper/image_cropper.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:video_player/video_player.dart';
 
+import '../../../core/config/app_config.dart';
+import '../../../core/media/avatar_helper.dart';
+import '../../../core/media/hls_controller.dart';
+import '../../../core/network/api_error.dart';
+import '../../dm/presentation/dm_badge_button.dart';
+import '../../dm/presentation/dm_chat_page.dart';
 import '../../feed/models/video.dart';
 import '../../social/data/social_repository.dart';
 import '../../social/models/social_models.dart';
@@ -15,9 +25,11 @@ class ProfilePage extends StatefulWidget {
     this.socialRepository,
     this.userId,
     this.onDeleteAccount,
+    this.onLogout,
     super.key,
   });
 
+  final Future<void> Function()? onLogout;
   final UserRepository repository;
   final SocialRepository? socialRepository;
   final String? accessToken;
@@ -95,7 +107,7 @@ class _ProfilePageState extends State<ProfilePage> {
       if (!mounted) return;
       setState(() {
         _profile = profile;
-        _videos = videos.data;
+        _videos = videos.data.map(_withPlaylistFallback).toList();
         _loading = false;
       });
     } catch (error) {
@@ -105,6 +117,33 @@ class _ProfilePageState extends State<ProfilePage> {
         _loading = false;
       });
     }
+  }
+
+  /// Endpoint daftar video profil bisa tidak menyertakan URL playlist HLS.
+  /// Jika kosong dan video sudah siap, bentuk URL dari ID video.
+  Video _withPlaylistFallback(Video v) {
+    final url = v.hlsPlaylistUrl;
+    if (url != null && url.trim().isNotEmpty) return v;
+    const notReady = {'PROCESSING', 'PENDING', 'UPLOADING', 'FAILED', 'DELETED'};
+    if (v.id.isEmpty || notReady.contains(v.status.toUpperCase())) return v;
+    return Video(
+      id: v.id,
+      userId: v.userId,
+      title: v.title,
+      description: v.description,
+      durationSeconds: v.durationSeconds,
+      status: v.status,
+      retryCount: v.retryCount,
+      likesCount: v.likesCount,
+      viewsCount: v.viewsCount,
+      commentsCount: v.commentsCount,
+      createdAt: v.createdAt,
+      thumbnailUrl: v.thumbnailUrl,
+      hlsPlaylistUrl: '/api/videos/${v.id}/playlist.m3u8',
+      likedByMe: v.likedByMe,
+      isOwner: v.isOwner,
+      user: v.user,
+    );
   }
 
   Future<void> _editProfile() async {
@@ -119,7 +158,123 @@ class _ProfilePageState extends State<ProfilePage> {
         accessToken: token,
       ),
     );
-    if (result != null && mounted) setState(() => _profile = result);
+    if (result != null && mounted) {
+      setState(() => _profile = result);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Profil berhasil diperbarui! '),
+          backgroundColor: Color(0xFF10B981),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
+  Future<void> _openAvatarPickerSheet() async {
+    final profile = _profile;
+    final token = widget.accessToken;
+    if (profile == null || token == null || token.isEmpty) return;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF121212),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (context) => _AvatarPickerSheet(
+        currentAvatarUrl: profile.avatarUrl,
+        onPickImage: (source) async {
+          Navigator.pop(context);
+          await _pickAndUploadAvatar(source);
+        },
+        onRemove: profile.avatarUrl != null && profile.avatarUrl!.isNotEmpty
+            ? () async {
+                Navigator.pop(context);
+                await _saveAvatarUrl('');
+              }
+            : null,
+      ),
+    );
+  }
+
+  Future<void> _pickAndUploadAvatar(ImageSource source) async {
+    final token = widget.accessToken;
+    if (token == null || token.isEmpty) return;
+    try {
+      final picked = await _pickAndCropAvatar(source);
+      if (picked == null || !mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Row(
+            children: [
+              SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: Color(0xFFC6F432),
+                ),
+              ),
+              SizedBox(width: 12),
+              Text('Memperbarui foto profil Moki...'),
+            ],
+          ),
+          duration: Duration(seconds: 4),
+        ),
+      );
+
+      // Coba upload ke endpoint storage backend terlebih dahulu
+      final newAvatarUrl = await widget.repository.uploadAvatar(
+        file: picked,
+        accessToken: token,
+      );
+      if (newAvatarUrl == null || newAvatarUrl.isEmpty) {
+        throw Exception('Server tidak mengembalikan URL foto.');
+      }
+
+      await _saveAvatarUrl(newAvatarUrl, showSuccessMessage: false);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Foto profil berhasil diperbarui! ')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal memperbarui foto: $e')),
+      );
+    }
+  }
+
+  Future<void> _saveAvatarUrl(String url, {bool showSuccessMessage = true}) async {
+    final token = widget.accessToken;
+    if (token == null || token.isEmpty) return;
+    try {
+      final updated = await widget.repository.updateMe(
+        accessToken: token,
+        avatarUrl: url,
+      );
+      if (!mounted) return;
+      setState(() => _profile = updated);
+      if (showSuccessMessage) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              url.isEmpty
+                  ? 'Foto profil dihapus (kembali ke default) '
+                  : 'Foto profil berhasil diperbarui!',
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal menyimpan foto: $e')),
+      );
+    }
   }
 
   Future<void> _toggleFollow() async {
@@ -333,6 +488,13 @@ class _ProfilePageState extends State<ProfilePage> {
           icon: const Icon(Icons.refresh),
           label: const Text('Coba lagi'),
         ),
+        secondaryAction: widget.onLogout == null
+            ? null
+            : OutlinedButton.icon(
+                onPressed: () => widget.onLogout!(),
+                icon: const Icon(Icons.logout),
+                label: const Text('Logout'),
+              ),
       );
     } else {
       final profile = _profile!;
@@ -346,16 +508,36 @@ class _ProfilePageState extends State<ProfilePage> {
                 profile: profile,
                 isSelf: isSelf,
                 onEdit: _editProfile,
+                onEditAvatar: _openAvatarPickerSheet,
                 onFollow: _toggleFollow,
                 onFollowers: () => _showConnections(true),
                 onFollowing: () => _showConnections(false),
+                onMessage: isSelf
+                    ? null
+                    : () {
+                        Navigator.of(context, rootNavigator: true).push(
+                          MaterialPageRoute(
+                            builder: (_) => DmChatPage(
+                              peerUserId: profile.id,
+                              peerHint: UserSummary(
+                                id: profile.id,
+                                username: profile.username,
+                                displayName: profile.displayName,
+                                avatarUrl: profile.avatarUrl,
+                                isPrivate: profile.isPrivate,
+                              ),
+                            ),
+                          ),
+                        );
+                      },
                 onDeleteAccount: widget.onDeleteAccount != null
                     ? _confirmDeleteAccount
                     : null,
+                onLogout: widget.onLogout,
               ),
             ),
             SliverPadding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
+              padding: const EdgeInsets.fromLTRB(0, 2, 0, 24),
               sliver: _videos.isEmpty
                   ? const SliverToBoxAdapter(
                       child: Padding(
@@ -367,9 +549,9 @@ class _ProfilePageState extends State<ProfilePage> {
                       gridDelegate:
                           const SliverGridDelegateWithFixedCrossAxisCount(
                         crossAxisCount: 3,
-                        crossAxisSpacing: 4,
-                        mainAxisSpacing: 4,
-                        childAspectRatio: .72,
+                        crossAxisSpacing: 2,
+                        mainAxisSpacing: 2,
+                        childAspectRatio: .75,
                       ),
                       itemCount: _videos.length,
                       itemBuilder: (context, index) => _VideoTile(
@@ -402,149 +584,175 @@ class _ProfileHeader extends StatelessWidget {
     required this.profile,
     required this.isSelf,
     required this.onEdit,
+    required this.onEditAvatar,
     required this.onFollow,
     required this.onFollowers,
     required this.onFollowing,
+    this.onMessage,
     this.onDeleteAccount,
+    this.onLogout,
   });
+
+  final Future<void> Function()? onLogout;
 
   final UserProfile profile;
   final bool isSelf;
   final VoidCallback onEdit;
+  final VoidCallback onEditAvatar;
   final VoidCallback onFollow;
   final VoidCallback onFollowers;
   final VoidCallback onFollowing;
+  final VoidCallback? onMessage;
   final Future<void> Function()? onDeleteAccount;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(20, 28, 20, 12),
-    child: Column(
-      children: [
-        Container(
-          padding: const EdgeInsets.all(3),
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            gradient: const LinearGradient(
-              colors: [Color(0xFFFFB800), Color(0xFF10B981)],
+  Widget build(BuildContext context) {
+    final name = (profile.displayName != null &&
+            profile.displayName!.trim().isNotEmpty)
+        ? profile.displayName!.trim()
+        : profile.username;
+    final following = profile.isFollowing == true;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 24, 20, 0),
+      child: Column(
+        children: [
+          GestureDetector(
+            onTap: isSelf ? onEditAvatar : null,
+            child: MokiAvatar(
+              avatarUrl: profile.avatarUrl,
+              radius: 48,
+              fallbackText: profile.displayName ?? profile.username,
             ),
           ),
-          child: CircleAvatar(
-            radius: 44,
-            backgroundColor: const Color(0xFF17201D),
-            backgroundImage: profile.avatarUrl == null
-                ? null
-                : NetworkImage(profile.avatarUrl!),
-            child: profile.avatarUrl == null
-                ? const Text('🐵', style: TextStyle(fontSize: 42))
-                : null,
+          const SizedBox(height: 12),
+          Text(
+            '@${profile.username}',
+            style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
           ),
-        ),
-        const SizedBox(height: 12),
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
+          if (name != profile.username) ...[
+            const SizedBox(height: 2),
             Text(
-              profile.displayName ?? profile.username,
-              style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+              name,
+              style: const TextStyle(color: Colors.white60, fontSize: 13),
             ),
-            const SizedBox(width: 6),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-              decoration: BoxDecoration(
-                color: const Color(0xFFFFB800).withValues(alpha: 0.18),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: const Color(0xFFFFB800).withValues(alpha: 0.4),
-                ),
+          ],
+          const SizedBox(height: 18),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              _StatButton(
+                value: profile.followingCount ?? 0,
+                label: 'Mengikuti',
+                onPressed: onFollowing,
               ),
-              child: const Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text('🍌', style: TextStyle(fontSize: 11)),
-                  SizedBox(width: 4),
-                  Text(
-                    'Moki Sultan',
-                    style: TextStyle(
-                      color: Color(0xFFFFB800),
-                      fontSize: 11,
-                      fontWeight: FontWeight.w800,
+              Container(width: 1, height: 22, color: Colors.white12),
+              _StatButton(
+                value: profile.followerCount ?? 0,
+                label: 'Pengikut',
+                onPressed: onFollowers,
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          if (isSelf)
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                OutlinedButton(
+                  onPressed: onEdit,
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(150, 44),
+                  ),
+                  child: const Text('Edit profil'),
+                ),
+                const SizedBox(width: 8),
+                Container(
+                  height: 44,
+                  width: 44,
+                  decoration: BoxDecoration(
+                    border: Border.all(color: const Color(0xFF333333)),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: const DmBadgeButton(),
+                ),
+                if (onLogout != null) ...[
+                  const SizedBox(width: 8),
+                  OutlinedButton(
+                    onPressed: () => onLogout!(),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(44, 44),
+                      padding: EdgeInsets.zero,
                     ),
+                    child: const Icon(Icons.logout_rounded, size: 20),
                   ),
                 ],
-              ),
+              ],
+            )
+          else
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                FilledButton(
+                  onPressed: onFollow,
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(140, 44),
+                    backgroundColor: following
+                        ? const Color(0xFF2A2A2A)
+                        : const Color(0xFFC6F432),
+                    foregroundColor: following ? Colors.white : Colors.black,
+                  ),
+                  child: Text(following ? 'Mengikuti' : 'Ikuti'),
+                ),
+                if (onMessage != null) ...[
+                  const SizedBox(width: 10),
+                  OutlinedButton.icon(
+                    onPressed: onMessage,
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(110, 44),
+                    ),
+                    icon: const Icon(Icons.chat_bubble_outline_rounded, size: 18),
+                    label: const Text('Pesan'),
+                  ),
+                ],
+              ],
+            ),
+          if (profile.bio?.isNotEmpty == true) ...[
+            const SizedBox(height: 14),
+            Text(
+              profile.bio!,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 14, height: 1.35),
             ),
           ],
-        ),
-        const SizedBox(height: 2),
-        Text(
-          '@${profile.username}',
-          style: TextStyle(
-            color: Theme.of(context).colorScheme.onSurfaceVariant,
-          ),
-        ),
-        if (profile.bio?.isNotEmpty == true) ...[
-          const SizedBox(height: 8),
-          Text(profile.bio!, textAlign: TextAlign.center),
-        ],
-        const SizedBox(height: 16),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            _StatButton(
-              value: profile.followerCount ?? 0,
-              label: 'Rekan Moki',
-              onPressed: onFollowers,
-            ),
-            _StatButton(
-              value: profile.followingCount ?? 0,
-              label: 'Moki Diikuti',
-              onPressed: onFollowing,
-            ),
-          ],
-        ),
-        const SizedBox(height: 14),
-        if (isSelf) ...[
-          OutlinedButton.icon(
-            onPressed: onEdit,
-            icon: const Text('🍌', style: TextStyle(fontSize: 16)),
-            label: const Text('Edit Profil Moki'),
-          ),
-          if (onDeleteAccount != null) ...[
-            const SizedBox(height: 8),
-            TextButton.icon(
+          if (isSelf && onDeleteAccount != null)
+            TextButton(
               onPressed: onDeleteAccount,
-              icon: const Icon(Icons.delete_forever_outlined),
-              label: const Text('Hapus akun lokal'),
               style: TextButton.styleFrom(
                 foregroundColor: Theme.of(context).colorScheme.error,
               ),
+              child: const Text(
+                'Hapus akun lokal',
+                style: TextStyle(fontSize: 12),
+              ),
             ),
-          ],
-        ] else ...[
-          FilledButton.icon(
-            onPressed: onFollow,
-            icon: Text(
-              (profile.isFollowing == true) ? '🐒' : '🍌',
-              style: const TextStyle(fontSize: 16),
-            ),
-            label: Text(
-              (profile.isFollowing == true) ? 'Rekan Moki' : 'Ikuti Moki',
+          const SizedBox(height: 10),
+          const Divider(height: 1, color: Colors.white12),
+          Align(
+            alignment: Alignment.center,
+            child: Container(
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              decoration: const BoxDecoration(
+                border: Border(
+                  bottom: BorderSide(color: Colors.white, width: 2),
+                ),
+              ),
+              child: const Icon(Icons.grid_on_rounded, size: 22),
             ),
           ),
         ],
-        const SizedBox(height: 12),
-        const Divider(),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: Text(
-            isSelf ? 'Video kamu' : 'Video',
-            style: const TextStyle(fontWeight: FontWeight.w800),
-          ),
-        ),
-      ],
-    ),
-  );
+      ),
+    );
+  }
 }
 
 class _StatButton extends StatelessWidget {
@@ -594,9 +802,9 @@ class _VideoTile extends StatelessWidget {
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(6),
+        borderRadius: BorderRadius.circular(2),
         child: ClipRRect(
-          borderRadius: BorderRadius.circular(6),
+          borderRadius: BorderRadius.circular(2),
           child: Stack(
             fit: StackFit.expand,
             children: [
@@ -743,22 +951,105 @@ class _EditProfileDialogState extends State<_EditProfileDialog> {
   bool _saving = false;
 
   Future<void> _save() async {
+    final newDisplayName = _displayName.text.trim();
+    final newBio = _bio.text.trim();
+    final newAvatarUrl = _avatarUrl.text.trim();
+
     setState(() => _saving = true);
     try {
       final result = await widget.repository.updateMe(
         accessToken: widget.accessToken,
-        displayName: _displayName.text.trim(),
-        bio: _bio.text.trim(),
-        avatarUrl: _avatarUrl.text.trim(),
+        displayName: newDisplayName.isNotEmpty ? newDisplayName : null,
+        bio: newBio != (widget.profile.bio ?? '') && newBio.isNotEmpty ? newBio : null,
+        avatarUrl: newAvatarUrl != (widget.profile.avatarUrl ?? '') && newAvatarUrl.isNotEmpty
+            ? newAvatarUrl
+            : null,
+        isPrivate: _isPrivate != widget.profile.isPrivate ? _isPrivate : null,
+      );
+
+      final effectiveProfile = result.copyWith(
+        displayName: newDisplayName.isNotEmpty ? newDisplayName : null,
+        bio: newBio.isNotEmpty ? newBio : result.bio,
+        avatarUrl: newAvatarUrl.isNotEmpty ? newAvatarUrl : result.avatarUrl,
         isPrivate: _isPrivate,
       );
-      if (mounted) Navigator.of(context).pop(result);
-    } catch (_) {
+
+      if (mounted) Navigator.of(context).pop(effectiveProfile);
+    } catch (e) {
       if (mounted) {
         setState(() => _saving = false);
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('Profil gagal disimpan.')));
+        String message = 'Profil gagal disimpan.';
+        if (e is DioException) {
+          final resData = e.response?.data;
+          if (resData is Map && resData['error'] != null) {
+            final err = resData['error'];
+            if (err is Map && err['message'] != null) {
+              message = 'Gagal: ${err['message']}';
+            } else if (err is String) {
+              message = 'Gagal: $err';
+            }
+          }
+        }
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(message),
+            backgroundColor: Theme.of(context).colorScheme.error,
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _changeAvatar() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF121212),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetContext) => _AvatarPickerSheet(
+        currentAvatarUrl: _avatarUrl.text,
+        onPickImage: (source) async {
+          Navigator.pop(sheetContext);
+          await _pickImageForDialog(source);
+        },
+        onRemove: _avatarUrl.text.trim().isNotEmpty
+            ? () {
+                Navigator.pop(sheetContext);
+                setState(() => _avatarUrl.text = '');
+              }
+            : null,
+      ),
+    );
+  }
+
+  Future<void> _pickImageForDialog(ImageSource source) async {
+    try {
+      final picked = await _pickAndCropAvatar(source);
+      if (picked == null || !mounted) return;
+
+      setState(() => _saving = true);
+      final uploadedUrl = await widget.repository.uploadAvatar(
+        file: picked,
+        accessToken: widget.accessToken,
+      );
+      if (uploadedUrl == null || uploadedUrl.isEmpty) {
+        throw Exception('Server tidak mengembalikan URL foto.');
+      }
+
+      if (mounted) {
+        setState(() {
+          _avatarUrl.text = uploadedUrl;
+          _saving = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _saving = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Gagal memilih gambar: $e')),
+        );
       }
     }
   }
@@ -773,26 +1064,81 @@ class _EditProfileDialogState extends State<_EditProfileDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Edit profil'),
+    title: const Text('Edit Profil Moki '),
     content: SingleChildScrollView(
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
+          Center(
+            child: GestureDetector(
+              onTap: _saving ? null : _changeAvatar,
+              child: Stack(
+                clipBehavior: Clip.none,
+                alignment: Alignment.bottomRight,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(2.5),
+                    decoration: const BoxDecoration(
+                      shape: BoxShape.circle,
+                      gradient: LinearGradient(
+                        colors: [Color(0xFFC6F432), Color(0xFF10B981)],
+                      ),
+                    ),
+                    child: MokiAvatar(
+                      avatarUrl: _avatarUrl.text.trim().isEmpty
+                          ? null
+                          : _avatarUrl.text.trim(),
+                      radius: 46,
+                      fallbackText: _displayName.text.isNotEmpty
+                          ? _displayName.text
+                          : widget.profile.username,
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFC6F432),
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: const Color(0xFF121212),
+                        width: 2,
+                      ),
+                    ),
+                    child: const Icon(
+                      Icons.camera_alt_rounded,
+                      size: 16,
+                      color: Colors.black,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          TextButton.icon(
+            onPressed: _saving ? null : _changeAvatar,
+            icon: const Icon(Icons.photo_camera_rounded, size: 16),
+            label: const Text('Ganti / Upload Foto'),
+            style: TextButton.styleFrom(
+              foregroundColor: const Color(0xFFC6F432),
+            ),
+          ),
+          const SizedBox(height: 12),
           TextField(
             controller: _displayName,
             maxLength: 100,
-            decoration: const InputDecoration(labelText: 'Nama tampilan'),
+            textCapitalization: TextCapitalization.words,
+            decoration: const InputDecoration(
+              labelText: 'Nama tampilan (Display Name)',
+              hintText: 'Tulis nama panggilanmu...',
+              prefixIcon: Icon(Icons.badge_outlined),
+            ),
           ),
           TextField(
             controller: _bio,
             maxLength: 500,
             maxLines: 3,
             decoration: const InputDecoration(labelText: 'Bio'),
-          ),
-          TextField(
-            controller: _avatarUrl,
-            maxLength: 500,
-            decoration: const InputDecoration(labelText: 'URL avatar'),
           ),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
@@ -902,13 +1248,10 @@ class _ConnectionsSheetState extends State<_ConnectionsSheet> {
               final user = _items[index].user;
               return ListTile(
                 onTap: () => _openProfile(user.id),
-                leading: CircleAvatar(
-                  backgroundImage: user.avatarUrl == null
-                      ? null
-                      : NetworkImage(user.avatarUrl!),
-                  child: user.avatarUrl == null
-                      ? const Icon(Icons.person)
-                      : null,
+                leading: MokiAvatar(
+                  avatarUrl: user.avatarUrl,
+                  radius: 20,
+                  fallbackText: user.displayName ?? user.username,
                 ),
                 title: Text(user.displayName ?? user.username),
                 subtitle: Text('@${user.username}'),
@@ -924,12 +1267,14 @@ class _ProfileMessage extends StatelessWidget {
     required this.title,
     required this.message,
     this.action,
+    this.secondaryAction,
   });
 
   final IconData icon;
   final String title;
   final String message;
   final Widget? action;
+  final Widget? secondaryAction;
 
   @override
   Widget build(BuildContext context) => Center(
@@ -950,6 +1295,10 @@ class _ProfileMessage extends StatelessWidget {
             Text(message, textAlign: TextAlign.center),
           ],
           if (action != null) ...[const SizedBox(height: 20), action!],
+          if (secondaryAction != null) ...[
+            const SizedBox(height: 12),
+            secondaryAction!,
+          ],
         ],
       ),
     ),
@@ -981,6 +1330,7 @@ class _ProfileVideoViewerPageState extends State<ProfileVideoViewerPage>
   late final PageController _pageController;
   late final List<Video> _videos;
   final _players = <int, VideoPlayerController>{};
+  final _playerListeners = <int, VoidCallback>{};
   final _initializing = <int>{};
   final _errors = <int, String>{};
   final _likeBusy = <String>{};
@@ -1007,10 +1357,24 @@ class _ProfileVideoViewerPageState extends State<ProfileVideoViewerPage>
     }
   }
 
+  void _disposePlayer(int index) {
+    final listener = _playerListeners.remove(index);
+    final player = _players.remove(index);
+    if (player != null) {
+      if (listener != null) {
+        player.removeListener(listener);
+      }
+      player.dispose();
+    }
+  }
+
   Future<void> _prepareAround(int index) async {
-    for (final candidate in [index - 1, index, index + 1]) {
+    if (index >= 0 && index < _videos.length) {
+      await _initializePlayer(index);
+    }
+    for (final candidate in [index - 1, index + 1]) {
       if (candidate >= 0 && candidate < _videos.length) {
-        await _initializePlayer(candidate);
+        _initializePlayer(candidate);
       }
     }
     _disposeOutsideWindow(index);
@@ -1024,37 +1388,91 @@ class _ProfileVideoViewerPageState extends State<ProfileVideoViewerPage>
     if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
       return trimmed;
     }
-    const baseUrl = 'https://mokiboxapi.binery.my.id';
+    final baseUrl = AppConfig.fromEnvironment().apiBaseUrl.replaceFirst(RegExp(r'/+$'), '');
     if (trimmed.startsWith('/')) {
       return '$baseUrl$trimmed';
     }
     return '$baseUrl/$trimmed';
   }
 
-  Future<void> _initializePlayer(int index) async {
-    if (_players.containsKey(index) || _initializing.contains(index)) return;
+  Future<void> _initializePlayer(int index, {bool isRetry = false}) async {
+    if (_initializing.contains(index)) return;
+    if (!isRetry &&
+        (_players.containsKey(index) || _errors.containsKey(index))) {
+      return;
+    }
     final url = _resolveVideoUrl(_videos[index].hlsPlaylistUrl);
     if (url == null) {
       return;
     }
+
+    if (isRetry) {
+      _disposePlayer(index);
+      _errors.remove(index);
+    }
+
     _initializing.add(index);
-    _errors.remove(index);
-    final controller = VideoPlayerController.networkUrl(Uri.parse(url));
+    VideoPlayerController? controller;
     try {
+      controller = await createHlsController(
+        url,
+        accessToken: widget.accessToken,
+      );
+
+      void listener() {
+        if (!mounted) return;
+        final ctrl = _players[index];
+        if (ctrl != null && ctrl.value.hasError) {
+          ctrl.pause();
+          final errorDesc = ctrl.value.errorDescription ??
+              'ExoPlaybackException: Source error';
+          debugPrint(
+              '[MokiBox] Profile Video $index ExoPlayer error: $errorDesc');
+          if (_errors[index] != errorDesc) {
+            if (mounted) {
+              setState(() {
+                _errors[index] = errorDesc;
+              });
+            }
+          }
+        }
+      }
+
+      controller.addListener(listener);
+      _playerListeners[index] = listener;
+
       await controller.initialize();
       controller.setLooping(true);
       controller.setVolume(_isMuted ? 0 : 1);
       if (!mounted) {
+        controller.removeListener(listener);
+        _playerListeners.remove(index);
         await controller.dispose();
         return;
       }
       _players[index] = controller;
+      if (index == _activeIndex) {
+        controller.play();
+      }
       setState(() {});
     } catch (e) {
-      await controller.dispose();
+      if (controller != null) {
+        final l = _playerListeners.remove(index);
+        if (l != null) controller.removeListener(l);
+        await controller.dispose();
+      }
       if (mounted) {
+        String errorMsg;
+        if (e is ApiError && e.statusCode == 429) {
+          errorMsg = e.message;
+        } else if (e.toString().contains('429')) {
+          errorMsg =
+              'Terlalu banyak permintaan (429). Silakan coba lagi nanti.';
+        } else {
+          errorMsg = 'Gagal memuat video: $e';
+        }
         setState(() {
-          _errors[index] = 'Gagal memuat format stream: $e';
+          _errors[index] = errorMsg;
         });
       }
     } finally {
@@ -1067,7 +1485,7 @@ class _ProfileVideoViewerPageState extends State<ProfileVideoViewerPage>
         .where((key) => (key - index).abs() > 1)
         .toList();
     for (final key in stale) {
-      _players.remove(key)?.dispose();
+      _disposePlayer(key);
       _errors.remove(key);
     }
   }
@@ -1197,9 +1615,12 @@ class _ProfileVideoViewerPageState extends State<ProfileVideoViewerPage>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _pageController.dispose();
-    for (final player in _players.values) {
-      player.dispose();
+    for (final index in _players.keys.toList()) {
+      _disposePlayer(index);
     }
+    _playerListeners.clear();
+    _players.clear();
+    _errors.clear();
     super.dispose();
   }
 
@@ -1221,7 +1642,7 @@ class _ProfileVideoViewerPageState extends State<ProfileVideoViewerPage>
               isActive: index == _activeIndex,
               isMuted: _isMuted,
               onToggleMute: _toggleMute,
-              onRetry: () => _initializePlayer(index),
+              onRetry: () => _initializePlayer(index, isRetry: true),
               onLike: () => _toggleLike(index),
               onComment: () => _openComments(index),
               onFollow: () => _toggleFollow(index),
@@ -1288,6 +1709,11 @@ class _ViewerItem extends StatelessWidget {
   Widget build(BuildContext context) {
     final userName =
         video.user?.displayName ?? video.user?.username ?? 'MokiBox';
+    final effectiveError = error ??
+        (controller?.value.hasError == true
+            ? (controller!.value.errorDescription ??
+                'ExoPlaybackException: Source error')
+            : null);
     return ColoredBox(
       color: Colors.black,
       child: Stack(
@@ -1297,9 +1723,10 @@ class _ViewerItem extends StatelessWidget {
             Image.network(
               video.thumbnailUrl!,
               fit: BoxFit.cover,
-              errorBuilder: (_, __, ___) => const ColoredBox(color: Colors.black),
+              errorBuilder: (context, error, stackTrace) =>
+                  const ColoredBox(color: Colors.black),
             ),
-          if (controller?.value.isInitialized == true)
+          if (controller?.value.isInitialized == true && effectiveError == null)
             Center(
               child: AspectRatio(
                 aspectRatio: controller!.value.aspectRatio,
@@ -1313,9 +1740,11 @@ class _ViewerItem extends StatelessWidget {
               child: const SizedBox.expand(),
             ),
           ),
-          if (controller == null && video.hlsPlaylistUrl != null && error == null)
+          if (controller == null &&
+              video.hlsPlaylistUrl != null &&
+              effectiveError == null)
             const Center(child: CircularProgressIndicator(color: Colors.white)),
-          if (error != null)
+          if (effectiveError != null)
             Center(
               child: Padding(
                 padding: const EdgeInsets.all(24),
@@ -1328,19 +1757,27 @@ class _ViewerItem extends StatelessWidget {
                       size: 48,
                     ),
                     const SizedBox(height: 12),
-                    const Text(
-                      'Gagal memuat video',
-                      style: TextStyle(
+                    Text(
+                      effectiveError,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
                         color: Colors.white,
-                        fontSize: 16,
+                        fontSize: 14,
                         fontWeight: FontWeight.bold,
                       ),
                     ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 16),
                     FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: const Color(0xFFC6F432),
+                        foregroundColor: Colors.black,
+                      ),
                       onPressed: onRetry,
                       icon: const Icon(Icons.refresh),
-                      label: const Text('Coba lagi'),
+                      label: const Text(
+                        'Coba lagi',
+                        style: TextStyle(fontWeight: FontWeight.bold),
+                      ),
                     ),
                   ],
                 ),
@@ -1432,22 +1869,16 @@ class _ViewerItem extends StatelessWidget {
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    CircleAvatar(
+                    MokiAvatar(
                       radius: 16,
-                      backgroundImage: video.user?.avatarUrl != null
-                          ? NetworkImage(video.user!.avatarUrl!)
-                          : null,
-                      child: video.user?.avatarUrl == null
-                          ? const Icon(
-                              Icons.person,
-                              size: 18,
-                              color: Colors.white,
-                            )
-                          : null,
+                      avatarUrl: video.user?.avatarUrl,
+                      fallbackText: video.user?.username,
                     ),
                     const SizedBox(width: 8),
                     Text(
-                      '@${video.user?.username ?? 'user'}',
+                      (video.user?.displayName?.trim().isNotEmpty ?? false)
+                          ? video.user!.displayName!.trim()
+                          : '@${video.user?.username ?? 'user'}',
                       style: const TextStyle(
                         color: Colors.white,
                         fontWeight: FontWeight.w700,
@@ -1469,7 +1900,7 @@ class _ViewerItem extends StatelessWidget {
                 ],
                 const SizedBox(height: 8),
                 Text(
-                  '$userName  ·  ${video.likesCount} suka  ·  ${video.commentsCount} komentar',
+                  '$userName  |  ${video.likesCount} suka  |  ${video.commentsCount} komentar',
                   style: const TextStyle(color: Colors.white70),
                 ),
               ],
@@ -1579,4 +2010,140 @@ class _ViewerButton extends StatelessWidget {
       ],
     ),
   );
+}
+
+class _AvatarPickerSheet extends StatelessWidget {
+  const _AvatarPickerSheet({
+    required this.currentAvatarUrl,
+    required this.onPickImage,
+    this.onRemove,
+  });
+
+  final String? currentAvatarUrl;
+  final void Function(ImageSource source) onPickImage;
+  final VoidCallback? onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: Colors.white24,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 8),
+              child: Text(
+                'Ganti Foto Profil',
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.white,
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            ListTile(
+              leading: Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFC6F432).withValues(alpha: 0.15),
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(
+                  Icons.photo_library_rounded,
+                  color: Color(0xFFC6F432),
+                ),
+              ),
+              title: const Text('Pilih dari Galeri'),
+              subtitle: const Text('Upload gambar foto dari HP Anda'),
+              onTap: () => onPickImage(ImageSource.gallery),
+            ),
+            ListTile(
+              leading: Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF10B981).withValues(alpha: 0.15),
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(
+                  Icons.camera_alt_rounded,
+                  color: Color(0xFF10B981),
+                ),
+              ),
+              title: const Text('Ambil Foto Kamera'),
+              subtitle: const Text('Gunakan kamera langsung'),
+              onTap: () => onPickImage(ImageSource.camera),
+            ),
+            if (onRemove != null)
+              ListTile(
+                leading: Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: Colors.redAccent.withValues(alpha: 0.15),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    Icons.delete_outline_rounded,
+                    color: Colors.redAccent,
+                  ),
+                ),
+                title: const Text(
+                  'Hapus Foto Profil',
+                  style: TextStyle(color: Colors.redAccent),
+                ),
+                subtitle: const Text('Kembalikan ke avatar default Moki'),
+                onTap: onRemove,
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Pilih foto lalu crop persegi (1:1) seperti TikTok sebelum diunggah.
+Future<XFile?> _pickAndCropAvatar(ImageSource source) async {
+  final picked = await ImagePicker().pickImage(source: source);
+  if (picked == null) return null;
+  final cropped = await ImageCropper().cropImage(
+    sourcePath: picked.path,
+    aspectRatio: const CropAspectRatio(ratioX: 1, ratioY: 1),
+    maxWidth: 512,
+    maxHeight: 512,
+    compressFormat: ImageCompressFormat.jpg,
+    compressQuality: 85,
+    uiSettings: [
+      AndroidUiSettings(
+        toolbarTitle: 'Potong Foto Profil',
+        toolbarColor: Colors.black,
+        toolbarWidgetColor: Colors.white,
+        activeControlsWidgetColor: const Color(0xFFC6F432),
+        backgroundColor: Colors.black,
+        cropStyle: CropStyle.circle,
+        initAspectRatio: CropAspectRatioPreset.square,
+        lockAspectRatio: true,
+        hideBottomControls: true,
+      ),
+      IOSUiSettings(
+        title: 'Potong Foto Profil',
+        aspectRatioLockEnabled: true,
+        cropStyle: CropStyle.circle,
+      ),
+    ],
+  );
+  if (cropped == null) return null;
+  return XFile(cropped.path, mimeType: 'image/jpeg');
 }

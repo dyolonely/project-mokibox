@@ -8,11 +8,13 @@ class UploadPage extends StatefulWidget {
   const UploadPage({
     required this.service,
     required this.accessToken,
+    this.onUploadSuccess,
     super.key,
   });
 
   final UploadService service;
   final String? accessToken;
+  final VoidCallback? onUploadSuccess;
 
   @override
   State<UploadPage> createState() => _UploadPageState();
@@ -100,12 +102,13 @@ class _UploadPageState extends State<UploadPage> {
         _stage = 'Mengonfirmasi upload...';
         _progress = 1;
       });
-      final confirmation = await widget.service.confirm(
+      await widget.service.confirm(
         videoId: intent.videoId,
         r2Key: intent.r2Key,
         accessToken: token,
       );
-      await _pollStatus(confirmation.videoId, token, cancelToken);
+      if (!mounted || cancelToken.isCancelled) return;
+      _onUploadSuccess();
     } on DioException catch (error) {
       if (mounted && !CancelToken.isCancel(error)) {
         _fail('Upload gagal pada koneksi storage.');
@@ -124,29 +127,48 @@ class _UploadPageState extends State<UploadPage> {
     }
   }
 
-  Future<void> _pollStatus(
-    String videoId,
-    String token,
-    CancelToken cancelToken,
-  ) async {
-    while (mounted && !cancelToken.isCancelled) {
-      final status = await widget.service.status(
-        videoId: videoId,
-        accessToken: token,
-      );
-      if (!mounted || cancelToken.isCancelled) return;
-      if (status.status == 'FAILED') {
-        _fail('Pemrosesan video gagal di server. Silakan coba upload ulang.');
-        return;
-      }
-      setState(() {
-        _videoStatus = status.status;
-        _stage = status.status == 'READY'
-            ? 'Video siap ditonton'
-            : 'Worker sedang memproses video...';
-      });
-      if (status.status == 'READY') return;
-      await Future<void>.delayed(const Duration(seconds: 3));
+  void _onUploadSuccess() {
+    if (!mounted) return;
+
+    // Tampilkan notifikasi "vidio telah diposting"
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Row(
+          children: [
+            Text('🎬', style: TextStyle(fontSize: 18)),
+            SizedBox(width: 8),
+            Text(
+              'vidio telah diposting',
+              style: TextStyle(
+                fontWeight: FontWeight.bold,
+                color: Colors.white,
+              ),
+            ),
+          ],
+        ),
+        backgroundColor: Color(0xFF10B981),
+        behavior: SnackBarBehavior.floating,
+        duration: Duration(seconds: 3),
+      ),
+    );
+
+    // Reset input dan state upload
+    setState(() {
+      _file = null;
+      _titleController.clear();
+      _descriptionController.clear();
+      _progress = null;
+      _stage = 'Pilih video untuk mulai';
+      _videoStatus = null;
+      _uploading = false;
+      _cancelToken = null;
+    });
+
+    // Langsung kembali ke beranda buat nonton video
+    if (widget.onUploadSuccess != null) {
+      widget.onUploadSuccess!();
+    } else if (Navigator.canPop(context)) {
+      Navigator.pop(context);
     }
   }
 

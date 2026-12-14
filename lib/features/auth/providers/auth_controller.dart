@@ -1,3 +1,4 @@
+import 'package:flutter_appauth/flutter_appauth.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
@@ -31,18 +32,26 @@ class AuthController extends AsyncNotifier<SessionTokens?> {
 
   Future<void> signIn() async {
     state = const AsyncLoading();
-    state = await AsyncValue.guard(
-      () => ref.read(authServiceProvider).signIn(),
-    );
+    try {
+      state = AsyncData(await ref.read(authServiceProvider).signIn());
+    } on FlutterAppAuthUserCancelledException {
+      // User closed the login page; just go back to the login screen.
+      state = const AsyncData(null);
+    } catch (error, stack) {
+      state = AsyncError(error, stack);
+    }
   }
 
   Future<void> signOut() async {
     final current = state.asData?.value;
     state = const AsyncLoading();
-    state = await AsyncValue.guard(() async {
+    try {
       await ref.read(authServiceProvider).signOut(idToken: current?.idToken);
-      return null;
-    });
+    } catch (_) {
+      await ref.read(authServiceProvider).clearLocalSession();
+    }
+    // Always end logged out so the user is never stuck.
+    state = const AsyncData(null);
   }
 
   Future<void> clearLocalSession() async {
