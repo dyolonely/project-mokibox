@@ -46,6 +46,12 @@ class LiveStream {
   final String? replayUrl;
 }
 
+/// URL publish RTMP untuk library di Android (RootEncoder). `?` sengaja ditulis
+/// `%3F`: kalau ditulis biasa, library memecah URL di `?` dan server menerima
+/// query `/token=…`, menolak publish, lalu muncul "broken pipe".
+String buildPublishUrl(String rtmpUrl, String publishToken) =>
+    '${rtmpUrl.replaceFirst(RegExp(r'/+$'), '')}%3Ftoken=${Uri.encodeQueryComponent(publishToken)}';
+
 class LiveCreateData {
   const LiveCreateData({required this.stream, required this.rtmpUrl, required this.publishToken, required this.tokenExpiresAt});
   factory LiveCreateData.fromJson(Map<String, dynamic> json) => LiveCreateData(

@@ -26,18 +26,20 @@ class _LiveHostPageState extends State<LiveHostPage> {
   String? _error;
   Timer? _reconnect;
   Timer? _livePolling;
-  String _liveStatus = 'belum dimulai';
   dynamic _lastPluginEvent;
   int _reconnectAttempt = 0;
 
   @override
   void initState() { super.initState(); _initCamera(); }
 
+  rtmp.CameraLensDirection _lens = rtmp.CameraLensDirection.back;
+  bool _switching = false;
+
   Future<void> _initCamera() async {
     try {
       final cameras = await rtmp.availableCameras();
       if (cameras.isEmpty) throw StateError('Kamera tidak ditemukan.');
-      final preferredCamera = cameras.where((item) => item.lensDirection == rtmp.CameraLensDirection.back).firstOrNull ?? cameras.first;
+      final preferredCamera = cameras.where((item) => item.lensDirection == _lens).firstOrNull ?? cameras.first;
       final camera = rtmp.CameraController(
         preferredCamera,
         rtmp.ResolutionPreset.medium,
@@ -47,14 +49,46 @@ class _LiveHostPageState extends State<LiveHostPage> {
       await camera.initialize();
       camera.addListener(_onCameraChanged);
       if (!mounted) { camera.removeListener(_onCameraChanged); await camera.dispose(); return; }
-      setState(() { _camera = camera; _error = null; });
+      setState(() { _camera = camera; _lens = preferredCamera.lensDirection ?? _lens; _error = null; });
     } catch (e) { if (mounted) setState(() => _error = 'Tidak dapat memulai kamera/mikrofon. Pastikan izin CAMERA dan RECORD_AUDIO diberikan: $e'); }
   }
 
-  Uri _buildPublishUri(LiveCreateData created) {
-    final base = Uri.parse(created.rtmpUrl);
-    return base.replace(queryParameters: {...base.queryParameters, 'token': created.publishToken});
+  /// Plugin tidak punya switchCamera, jadi controller dibuat ulang. Jika sedang
+  /// siaran, stream dilanjutkan ke URL publish yang sama (token terikat path,
+  /// bukan koneksi) sehingga hanya terjadi jeda singkat.
+  Future<void> _switchCamera() async {
+    if (_switching || _busy) return;
+    final created = _created;
+    final wasStreaming = _streaming;
+    final old = _camera;
+    setState(() { _switching = true; _error = null; });
+    _reconnect?.cancel();
+    try {
+      if (old != null) {
+        old.removeListener(_onCameraChanged);
+        await _stopCameraStreaming(old);
+        await old.dispose();
+      }
+      if (mounted) setState(() => _camera = null);
+      _lens = _lens == rtmp.CameraLensDirection.back ? rtmp.CameraLensDirection.front : rtmp.CameraLensDirection.back;
+      await _initCamera();
+      final camera = _camera;
+      if (wasStreaming && created != null && camera != null && mounted) {
+        // Preview harus sudah dirender sebelum siaran dilanjutkan: plugin
+        // menunggu surface preview siap, jadi kalau spinner masih menutupi
+        // preview, keduanya saling menunggu selamanya.
+        setState(() { _switching = false; _busy = true; });
+        await camera.startVideoStreaming(_publishUrl(created), bitrate: _streamBitrate);
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = 'Gagal mengganti kamera. ${wasStreaming ? "Mencoba menyambungkan kembali…" : ""}');
+      if (wasStreaming) _reconnectIfNeeded();
+    } finally {
+      if (mounted) setState(() { _switching = false; _busy = false; });
+    }
   }
+
+  String _publishUrl(LiveCreateData created) => buildPublishUrl(created.rtmpUrl, created.publishToken);
 
   String _friendlyRtmpError(String? raw, {bool retrying = false}) {
     final detail = raw?.trim() ?? '';
@@ -124,7 +158,6 @@ class _LiveHostPageState extends State<LiveHostPage> {
         if (!mounted || _created?.stream.id != id) return;
         setState(() {
           _isServerLive = stream.isLive;
-          _liveStatus = stream.isLive ? 'LIVE' : 'OFFLINE';
           if (stream.isLive) _error = null;
         });
         debugPrint('[LIVE] stream_id=$id is_live=${stream.isLive}');
@@ -144,12 +177,12 @@ class _LiveHostPageState extends State<LiveHostPage> {
     try {
       final created = await widget.repository.create(title: _title.text.trim(), accessToken: widget.accessToken);
       if (!DateTime.now().isBefore(created.tokenExpiresAt)) throw StateError('Token siaran sudah kedaluwarsa.');
-      final publishUri = _buildPublishUri(created);
-      final safeUri = publishUri.replace(queryParameters: {'token': 'REDACTED'});
-      debugPrint('[LIVE] stream_id=${created.stream.id} publish_url=$safeUri token_expires_at=${created.tokenExpiresAt.toIso8601String()}');
-      await camera.startVideoStreaming(publishUri.toString(), bitrate: _streamBitrate);
+      // Port harus persis dari API (mis. 11935), jangan diganti ke 1935.
+      // Token tidak boleh masuk log: cukup rtmp_url yang memang tanpa kredensial.
+      debugPrint('[LIVE] publish stream_id=${created.stream.id} rtmp_url=${created.rtmpUrl} token_expires_at=${created.tokenExpiresAt.toIso8601String()}');
+      await camera.startVideoStreaming(_publishUrl(created), bitrate: _streamBitrate);
       if (!mounted) { await _stopCameraStreaming(camera); return; }
-      setState(() { _created = created; _streaming = true; _isServerLive = false; _busy = false; _reconnectAttempt = 0; _liveStatus = 'menunggu MediaMTX'; });
+      setState(() { _created = created; _streaming = true; _isServerLive = false; _busy = false; _reconnectAttempt = 0; });
       _pollLiveness(created.stream.id);
     } catch (e) {
       if (mounted) setState(() { _busy = false; _error = e.toString().contains('UNAUTHORIZED') || e.toString().contains('401') ? 'Sesi login berakhir. Silakan masuk kembali.' : 'Siaran gagal dimulai. Periksa jaringan dan coba lagi.'; });
@@ -185,9 +218,8 @@ class _LiveHostPageState extends State<LiveHostPage> {
       _reconnectAttempt++;
       await _stopCameraStreaming(camera);
       try {
-        final uri = _buildPublishUri(created);
-        debugPrint('[LIVE] reconnect stream_id=${created.stream.id} publish_url=${uri.replace(queryParameters: {'token': 'REDACTED'})}');
-        await camera.startVideoStreaming(uri.toString(), bitrate: _streamBitrate);
+        debugPrint('[LIVE] reconnect stream_id=${created.stream.id}');
+        await camera.startVideoStreaming(_publishUrl(created), bitrate: _streamBitrate);
       } catch (_) { _reconnectIfNeeded(); }
     });
   }
@@ -216,13 +248,19 @@ class _LiveHostPageState extends State<LiveHostPage> {
     child: Scaffold(backgroundColor: Colors.black, appBar: AppBar(title: const Text('Go Live'), backgroundColor: Colors.black),
     body: SafeArea(child: ListView(padding: const EdgeInsets.all(18), children: [
       Container(height: 420, clipBehavior: Clip.antiAlias, decoration: BoxDecoration(color: const Color(0xFF151515), borderRadius: BorderRadius.circular(18)),
-        child: _camera?.value.isInitialized == true ? rtmp.CameraPreview(_camera!) : const Center(child: CircularProgressIndicator(color: Color(0xFFC6F432)))),
+        child: Stack(fit: StackFit.expand, children: [
+          _camera?.value.isInitialized == true && !_switching ? rtmp.CameraPreview(_camera!) : const Center(child: CircularProgressIndicator(color: Color(0xFFC6F432))),
+          Positioned(top: 8, right: 8, child: IconButton.filledTonal(
+            tooltip: 'Ganti kamera',
+            onPressed: (_switching || _busy || _camera == null) ? null : _switchCamera,
+            icon: const Icon(Icons.cameraswitch),
+          )),
+        ])),
       const SizedBox(height: 20),
       TextField(controller: _title, maxLength: 140, enabled: !_streaming, decoration: const InputDecoration(labelText: 'Judul siaran', hintText: 'Sedang apa hari ini?')),
       if (_error != null) Padding(padding: const EdgeInsets.symmetric(vertical: 10), child: Text(_error!, style: const TextStyle(color: Colors.orangeAccent))),
       const SizedBox(height: 10),
       FilledButton.icon(onPressed: _busy ? null : (_streaming ? _end : _start), icon: Icon(_streaming ? Icons.stop_circle : Icons.wifi_tethering), label: Text(_busy ? 'Memproses…' : (_streaming ? 'Selesai' : 'Mulai siaran'))),
-      if (_created != null) Padding(padding: const EdgeInsets.only(top: 12), child: Text('Debug: stream ${_created!.stream.id} • is_live: $_liveStatus', textAlign: TextAlign.center, style: const TextStyle(color: Colors.white70))),
       if (_streaming) Padding(
         padding: const EdgeInsets.only(top: 14),
         child: Text(
