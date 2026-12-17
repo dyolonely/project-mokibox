@@ -16,17 +16,27 @@ class ListingImage {
     required this.id,
     required this.url,
     required this.isCover,
+    this.sortOrder = 0,
   });
 
   factory ListingImage.fromJson(Map<String, dynamic> json) => ListingImage(
     id: json['id']?.toString() ?? '',
     url: json['url']?.toString() ?? '',
     isCover: json['is_cover'] as bool? ?? false,
+    sortOrder: (json['sort_order'] as num?)?.toInt() ?? 0,
   );
 
   final String id;
   final String url;
   final bool isCover;
+  final int sortOrder;
+
+  ListingImage copyWith({bool? isCover, int? sortOrder}) => ListingImage(
+    id: id,
+    url: url,
+    isCover: isCover ?? this.isCover,
+    sortOrder: sortOrder ?? this.sortOrder,
+  );
 }
 
 class Listing {
@@ -107,23 +117,91 @@ class Listing {
     _ => condition,
   };
 
-  Listing copyWith({bool? isFavorite, String? status}) => Listing(
+  Listing copyWith({
+    String? categorySlug,
+    String? categoryName,
+    String? title,
+    String? description,
+    int? priceIdr,
+    String? city,
+    String? condition,
+    String? status,
+    List<ListingImage>? images,
+    bool? isFavorite,
+  }) => Listing(
     id: id,
     sellerId: sellerId,
     sellerUsername: sellerUsername,
     sellerName: sellerName,
-    categorySlug: categorySlug,
-    categoryName: categoryName,
-    title: title,
-    description: description,
-    priceIdr: priceIdr,
-    city: city,
-    condition: condition,
+    categorySlug: categorySlug ?? this.categorySlug,
+    categoryName: categoryName ?? this.categoryName,
+    title: title ?? this.title,
+    description: description ?? this.description,
+    priceIdr: priceIdr ?? this.priceIdr,
+    city: city ?? this.city,
+    condition: condition ?? this.condition,
     status: status ?? this.status,
-    images: images,
+    images: images ?? this.images,
     isFavorite: isFavorite ?? this.isFavorite,
     distanceKm: distanceKm,
   );
+}
+
+class ListingModerationReport {
+  const ListingModerationReport({
+    required this.id,
+    required this.listingId,
+    required this.reporterUserId,
+    required this.reason,
+    required this.status,
+    this.details,
+    this.resolution,
+    this.reviewNote,
+    this.reviewedAt,
+    this.createdAt,
+    this.listingTitle,
+    this.reporterUsername,
+    this.reviewerUserId,
+  });
+
+  factory ListingModerationReport.fromJson(Map<String, dynamic> json) =>
+      ListingModerationReport(
+        id: json['id']?.toString() ?? '',
+        listingId: json['listing_id']?.toString() ?? '',
+        reporterUserId: json['reporter_user_id']?.toString() ?? '',
+        reason: json['reason']?.toString() ?? 'other',
+        status: json['status']?.toString() ?? 'open',
+        details: json['details']?.toString(),
+        resolution: json['resolution']?.toString(),
+        reviewNote: json['review_note']?.toString(),
+        reviewedAt: DateTime.tryParse(json['reviewed_at']?.toString() ?? ''),
+        createdAt: DateTime.tryParse(json['created_at']?.toString() ?? ''),
+        listingTitle: json['listing_title']?.toString(),
+        reporterUsername: json['reporter_username']?.toString(),
+        reviewerUserId: json['reviewer_user_id']?.toString(),
+      );
+
+  final String id;
+  final String listingId;
+  final String reporterUserId;
+  final String reason;
+  final String status;
+  final String? details;
+  final String? resolution;
+  final String? reviewNote;
+  final DateTime? reviewedAt;
+  final DateTime? createdAt;
+  final String? listingTitle;
+  final String? reporterUsername;
+  final String? reviewerUserId;
+
+  String get reasonLabel => switch (reason) {
+    'scam' => 'Penipuan',
+    'prohibited' => 'Barang terlarang',
+    'misleading' => 'Menyesatkan',
+    'other' => 'Lainnya',
+    _ => reason,
+  };
 }
 
 String formatRupiah(int value) {

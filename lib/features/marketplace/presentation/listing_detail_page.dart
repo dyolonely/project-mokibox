@@ -4,18 +4,24 @@ import '../../dm/presentation/dm_chat_page.dart';
 import '../../feed/models/video.dart';
 import '../data/marketplace_repository.dart';
 import '../models/listing.dart';
+import 'edit_listing_page.dart';
+import 'seller_listings_page.dart';
 
 class ListingDetailPage extends StatefulWidget {
   const ListingDetailPage({
     required this.repository,
     required this.accessToken,
     required this.listing,
+    this.currentUserId,
+    this.categories = const [],
     super.key,
   });
 
   final MarketplaceRepository repository;
   final String accessToken;
   final Listing listing;
+  final String? currentUserId;
+  final List<MarketplaceCategory> categories;
 
   @override
   State<ListingDetailPage> createState() => _ListingDetailPageState();
@@ -24,6 +30,11 @@ class ListingDetailPage extends StatefulWidget {
 class _ListingDetailPageState extends State<ListingDetailPage> {
   late Listing _listing = widget.listing;
   bool _busy = false;
+
+  bool get _isOwner =>
+      widget.currentUserId != null &&
+      widget.currentUserId!.isNotEmpty &&
+      widget.currentUserId == _listing.sellerId;
 
   @override
   void initState() {
@@ -80,6 +91,104 @@ class _ListingDetailPageState extends State<ListingDetailPage> {
       'Iklan diarsipkan',
     );
     if (mounted) Navigator.of(context).pop();
+  }
+
+  Future<void> _openEdit() async {
+    final updated = await Navigator.of(context).push<Listing>(
+      MaterialPageRoute(
+        builder: (_) => EditListingPage(
+          repository: widget.repository,
+          accessToken: widget.accessToken,
+          listing: _listing,
+          categories: widget.categories,
+        ),
+      ),
+    );
+    if (updated != null && mounted) {
+      setState(() => _listing = updated);
+    }
+    await _refresh();
+  }
+
+  void _openSellerListings() {
+    if (_listing.sellerId.isEmpty) return;
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => SellerListingsPage(
+          repository: widget.repository,
+          accessToken: widget.accessToken,
+          sellerUserId: _listing.sellerId,
+          sellerLabel: _listing.sellerLabel,
+          currentUserId: widget.currentUserId,
+          categories: widget.categories,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _revokeContact() async {
+    String? buyerId;
+    if (_isOwner) {
+      final ctrl = TextEditingController();
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Cabut izin kontak pembeli'),
+          content: TextField(
+            controller: ctrl,
+            decoration: const InputDecoration(
+              labelText: 'User ID pembeli (UUID)',
+              hintText: 'Masukkan ID pembeli...',
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Batal'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Cabut izin'),
+            ),
+          ],
+        ),
+      );
+      buyerId = ctrl.text.trim();
+      ctrl.dispose();
+      if (ok != true || buyerId.isEmpty) return;
+    } else {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Cabut izin kontak?'),
+          content: const Text(
+            'Izin DM untuk iklan ini akan dicabut dan riwayat izin kontak dibersihkan.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Batal'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Cabut izin'),
+            ),
+          ],
+        ),
+      );
+      if (ok != true) return;
+    }
+    if (!mounted) return;
+    await _run(() async {
+      final revoked = await widget.repository.revokeContact(
+        widget.accessToken,
+        _listing.id,
+        buyerId: buyerId,
+      );
+      if (!revoked && mounted) {
+        _toast('Tidak ada izin kontak aktif untuk dicabut.');
+      }
+    }, 'Izin kontak dicabut');
   }
 
   Future<void> _contact() async {
@@ -157,8 +266,12 @@ class _ListingDetailPageState extends State<ListingDetailPage> {
           PopupMenuButton<String>(
             onSelected: (v) {
               switch (v) {
+                case 'edit':
+                  _openEdit();
                 case 'report':
                   _report();
+                case 'revoke_contact':
+                  _revokeContact();
                 case 'sold':
                   _setStatus('sold');
                 case 'active':
@@ -168,18 +281,33 @@ class _ListingDetailPageState extends State<ListingDetailPage> {
               }
             },
             itemBuilder: (_) => [
-              const PopupMenuItem(value: 'report', child: Text('Laporkan')),
-              if (l.status == 'active')
+              if (_isOwner) ...[
                 const PopupMenuItem(
-                  value: 'sold',
-                  child: Text('Tandai terjual'),
+                  value: 'edit',
+                  child: Text('Edit iklan & foto'),
                 ),
-              if (l.status != 'active')
+                if (l.status == 'active')
+                  const PopupMenuItem(
+                    value: 'sold',
+                    child: Text('Tandai terjual'),
+                  ),
+                if (l.status != 'active')
+                  const PopupMenuItem(
+                    value: 'active',
+                    child: Text('Aktifkan lagi'),
+                  ),
                 const PopupMenuItem(
-                  value: 'active',
-                  child: Text('Aktifkan lagi'),
+                  value: 'revoke_contact',
+                  child: Text('Cabut izin kontak pembeli'),
                 ),
-              const PopupMenuItem(value: 'archive', child: Text('Arsipkan')),
+                const PopupMenuItem(value: 'archive', child: Text('Arsipkan')),
+              ] else ...[
+                const PopupMenuItem(
+                  value: 'revoke_contact',
+                  child: Text('Cabut izin kontak'),
+                ),
+                const PopupMenuItem(value: 'report', child: Text('Laporkan')),
+              ],
             ],
           ),
         ],
@@ -201,7 +329,18 @@ class _ListingDetailPageState extends State<ListingDetailPage> {
               child: PageView(
                 children: [
                   for (final img in l.images)
-                    Image.network(img.url, fit: BoxFit.cover),
+                    Image.network(
+                      img.url,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, _, _) => const ColoredBox(
+                        color: Color(0xFF1F1F1F),
+                        child: Icon(
+                          Icons.broken_image_outlined,
+                          size: 56,
+                          color: Colors.white24,
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -253,33 +392,68 @@ class _ListingDetailPageState extends State<ListingDetailPage> {
                 const SizedBox(height: 6),
                 Text(l.description),
                 const Divider(height: 32),
-                Row(
-                  children: [
-                    const CircleAvatar(child: Icon(Icons.person)),
-                    const SizedBox(width: 12),
-                    Text(
-                      l.sellerLabel,
-                      style: const TextStyle(fontWeight: FontWeight.w700),
+                InkWell(
+                  onTap: _openSellerListings,
+                  borderRadius: BorderRadius.circular(12),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Row(
+                      children: [
+                        const CircleAvatar(child: Icon(Icons.person)),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                l.sellerLabel,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const Text(
+                                'Lihat semua iklan penjual',
+                                style: TextStyle(
+                                  color: Color(0xFFC6F432),
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const Icon(Icons.chevron_right_rounded),
+                      ],
                     ),
-                  ],
+                  ),
                 ),
               ],
             ),
           ),
         ],
       ),
-      bottomNavigationBar: l.status == 'active'
+      bottomNavigationBar: _isOwner
           ? SafeArea(
               child: Padding(
                 padding: const EdgeInsets.all(12),
                 child: FilledButton.icon(
-                  onPressed: _busy ? null : _contact,
-                  icon: const Icon(Icons.chat_bubble_outline_rounded),
-                  label: const Text('Hubungi penjual'),
+                  onPressed: _busy ? null : _openEdit,
+                  icon: const Icon(Icons.edit_outlined),
+                  label: const Text('Edit iklan & foto'),
                 ),
               ),
             )
-          : null,
+          : (l.status == 'active'
+                ? SafeArea(
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: FilledButton.icon(
+                        onPressed: _busy ? null : _contact,
+                        icon: const Icon(Icons.chat_bubble_outline_rounded),
+                        label: const Text('Hubungi penjual'),
+                      ),
+                    ),
+                  )
+                : null),
     );
   }
 }

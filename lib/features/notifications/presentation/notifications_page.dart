@@ -4,6 +4,11 @@ import 'package:flutter/material.dart';
 
 import '../../../core/media/avatar_helper.dart';
 import '../../dm/presentation/dm_badge_button.dart';
+import '../../feed/data/feed_repository.dart';
+import '../../feed/presentation/video_detail_page.dart';
+import '../../profile/data/user_repository.dart';
+import '../../profile/presentation/profile_page.dart';
+import '../../social/data/social_repository.dart';
 import '../data/notification_repository.dart';
 import '../models/notification.dart';
 
@@ -11,11 +16,17 @@ class NotificationsPage extends StatefulWidget {
   const NotificationsPage({
     required this.repository,
     required this.accessToken,
+    this.feedRepository,
+    this.socialRepository,
+    this.userRepository,
     super.key,
   });
 
   final NotificationRepository repository;
   final String? accessToken;
+  final FeedRepository? feedRepository;
+  final SocialRepository? socialRepository;
+  final UserRepository? userRepository;
 
   @override
   State<NotificationsPage> createState() => _NotificationsPageState();
@@ -153,6 +164,42 @@ class _NotificationsPageState extends State<NotificationsPage> {
           const SnackBar(content: Text('Notifikasi gagal ditandai dibaca.')),
         );
       }
+    }
+  }
+
+  void _openNotificationTarget(NotificationItem item) {
+    final videoId =
+        item.payload['video_id']?.toString() ??
+        item.payload['videoId']?.toString();
+    if (videoId != null &&
+        videoId.isNotEmpty &&
+        widget.feedRepository != null &&
+        widget.socialRepository != null) {
+      Navigator.of(context, rootNavigator: true).push(
+        MaterialPageRoute(
+          builder: (_) => VideoDetailPage(
+            videoId: videoId,
+            repository: widget.feedRepository!,
+            socialRepository: widget.socialRepository!,
+            userRepository: widget.userRepository,
+            accessToken: widget.accessToken,
+          ),
+        ),
+      );
+      return;
+    }
+    if (item.actorId.isNotEmpty && widget.userRepository != null) {
+      Navigator.of(context, rootNavigator: true).push(
+        MaterialPageRoute(
+          builder: (_) => ProfilePage(
+            repository: widget.userRepository!,
+            socialRepository: widget.socialRepository,
+            feedRepository: widget.feedRepository,
+            accessToken: widget.accessToken,
+            userId: item.actorId,
+          ),
+        ),
+      );
     }
   }
 
@@ -306,7 +353,10 @@ class _NotificationsPageState extends State<NotificationsPage> {
                     ),
                   );
                 }
-                return _NotificationTile(item: _items[index]);
+    return _NotificationTile(
+                  item: _items[index],
+                  onTap: () => _openNotificationTarget(_items[index]),
+                );
               },
             ),
         ],
@@ -316,9 +366,10 @@ class _NotificationsPageState extends State<NotificationsPage> {
 }
 
 class _NotificationTile extends StatelessWidget {
-  const _NotificationTile({required this.item});
+  const _NotificationTile({required this.item, this.onTap});
 
   final NotificationItem item;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -360,19 +411,21 @@ class _NotificationTile extends StatelessWidget {
         text = 'Ada kabar baru dari rimba MokiBox 🌴.';
     }
 
-    return Container(
-      decoration: BoxDecoration(
-        color: item.isRead
-            ? Colors.transparent
-            : const Color(0xFFFFB800).withValues(alpha: 0.08),
-        border: const Border(
-          bottom: BorderSide(
-            color: Color(0xFF1E2824),
-            width: 0.8,
+    return Material(
+      color: item.isRead
+          ? Colors.transparent
+          : const Color(0xFFFFB800).withValues(alpha: 0.08),
+      child: DecoratedBox(
+        decoration: const BoxDecoration(
+          border: Border(
+            bottom: BorderSide(
+              color: Color(0xFF1E2824),
+              width: 0.8,
+            ),
           ),
         ),
-      ),
-      child: ListTile(
+        child: ListTile(
+        onTap: onTap,
         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
         leading: Stack(
           clipBehavior: Clip.none,
@@ -432,6 +485,7 @@ class _NotificationTile extends StatelessWidget {
                   shape: BoxShape.circle,
                 ),
               ),
+      ),
       ),
     );
   }

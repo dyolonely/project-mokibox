@@ -89,9 +89,17 @@ class ApiClient {
     );
   }
 
-  Future<Response<dynamic>> delete(String path, {String? accessToken}) {
+  Future<Response<dynamic>> delete(
+    String path, {
+    Map<String, dynamic>? queryParameters,
+    String? accessToken,
+  }) {
     return _request(
-      (token) => _dio.delete<dynamic>(path, options: _authOptions(token)),
+      (token) => _dio.delete<dynamic>(
+        path,
+        queryParameters: queryParameters,
+        options: _authOptions(token),
+      ),
       accessToken: accessToken,
     );
   }

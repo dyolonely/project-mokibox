@@ -52,6 +52,10 @@ class Video {
     this.thumbnailUrl,
     this.hlsPlaylistUrl,
     this.user,
+    this.hashtags = const [],
+    this.canDownload = false,
+    this.allowDownload,
+    this.shareUrl,
   });
 
   factory Video.fromJson(Map<String, dynamic> json) {
@@ -110,6 +114,26 @@ class Video {
         json['isOwner'] == true ||
         json['is_mine'] == true;
 
+    final rawHashtags = json['hashtags'];
+    final hashtags = rawHashtags is List
+        ? rawHashtags
+            .map((e) => e?.toString().trim() ?? '')
+            .where((e) => e.isNotEmpty)
+            .toList()
+        : const <String>[];
+
+    final canDownload =
+        json['can_download'] == true || json['canDownload'] == true;
+    final allowDownloadRaw =
+        json['allow_download'] ?? json['allowDownload'];
+    final allowDownload = allowDownloadRaw is bool ? allowDownloadRaw : null;
+    final shareUrlRaw =
+        json['share_url']?.toString() ?? json['shareUrl']?.toString();
+    final shareUrl =
+        (shareUrlRaw != null && shareUrlRaw.trim().isNotEmpty)
+        ? shareUrlRaw.trim()
+        : null;
+
     return Video(
       id: json['id']?.toString() ?? '',
       userId: json['user_id']?.toString() ?? json['userId']?.toString() ?? '',
@@ -158,6 +182,10 @@ class Video {
       user: (json['user'] is Map<String, dynamic>)
           ? UserSummary.fromJson(json['user'] as Map<String, dynamic>)
           : null,
+      hashtags: hashtags,
+      canDownload: canDownload,
+      allowDownload: allowDownload,
+      shareUrl: shareUrl,
     );
   }
 
@@ -177,8 +205,22 @@ class Video {
   final bool likedByMe;
   final bool isOwner;
   final UserSummary? user;
+  final List<String> hashtags;
+  final bool canDownload;
+  final bool? allowDownload;
+  final String? shareUrl;
 
-  Video copyWith({int? likesCount, int? commentsCount, bool? likedByMe}) {
+  Video copyWith({
+    int? likesCount,
+    int? commentsCount,
+    int? viewsCount,
+    bool? likedByMe,
+    bool? canDownload,
+    bool? allowDownload,
+    String? shareUrl,
+    List<String>? hashtags,
+    UserSummary? user,
+  }) {
     return Video(
       id: id,
       userId: userId,
@@ -188,16 +230,61 @@ class Video {
       status: status,
       retryCount: retryCount,
       likesCount: likesCount ?? this.likesCount,
-      viewsCount: viewsCount,
+      viewsCount: viewsCount ?? this.viewsCount,
       commentsCount: commentsCount ?? this.commentsCount,
       createdAt: createdAt,
       thumbnailUrl: thumbnailUrl,
       hlsPlaylistUrl: hlsPlaylistUrl,
       likedByMe: likedByMe ?? this.likedByMe,
       isOwner: isOwner,
-      user: user,
+      user: user ?? this.user,
+      hashtags: hashtags ?? this.hashtags,
+      canDownload: canDownload ?? this.canDownload,
+      allowDownload: allowDownload ?? this.allowDownload,
+      shareUrl: shareUrl ?? this.shareUrl,
     );
   }
+}
+
+class VideoDownloadInfo {
+  const VideoDownloadInfo({
+    required this.videoId,
+    required this.downloadUrl,
+    required this.filename,
+    required this.sizeBytes,
+    required this.expiresInSeconds,
+  });
+
+  factory VideoDownloadInfo.fromJson(Map<String, dynamic> json) =>
+      VideoDownloadInfo(
+        videoId: json['video_id']?.toString() ?? '',
+        downloadUrl: json['download_url']?.toString() ?? '',
+        filename: json['filename']?.toString() ?? 'mokibox-video.mp4',
+        sizeBytes: (json['size_bytes'] as num?)?.toInt() ?? 0,
+        expiresInSeconds: (json['expires_in_seconds'] as num?)?.toInt() ?? 0,
+      );
+
+  final String videoId;
+  final String downloadUrl;
+  final String filename;
+  final int sizeBytes;
+  final int expiresInSeconds;
+}
+
+class DownloadPermissionResult {
+  const DownloadPermissionResult({
+    required this.videoId,
+    required this.allowDownload,
+  });
+
+  factory DownloadPermissionResult.fromJson(Map<String, dynamic> json) =>
+      DownloadPermissionResult(
+        videoId: json['video_id']?.toString() ?? '',
+        allowDownload: json['allow_download'] == true,
+      );
+
+  final String videoId;
+  final bool allowDownload;
 }
 
 typedef VideoPage = PaginatedResponse<Video>;

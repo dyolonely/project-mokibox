@@ -1,19 +1,25 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
+import '../../feed/data/feed_repository.dart';
+import '../../feed/models/hashtag.dart';
 import '../data/upload_service.dart';
 
 class UploadPage extends StatefulWidget {
   const UploadPage({
     required this.service,
     required this.accessToken,
+    this.feedRepository,
     this.onUploadSuccess,
     super.key,
   });
 
   final UploadService service;
   final String? accessToken;
+  final FeedRepository? feedRepository;
   final VoidCallback? onUploadSuccess;
 
   @override
@@ -31,10 +37,101 @@ class _UploadPageState extends State<UploadPage> {
   String? _error;
   double? _progress;
   bool _uploading = false;
+  Timer? _hashtagDebounce;
+  List<HashtagSummary> _hashtagSuggestions = const [];
+  String _activeHashtagPrefix = '';
 
   // Backend menolak (FAILED saat transcode) video > 180 detik, tapi tidak
   // mengecek di depan. Batasi di sisi klien.
   static const _maxDuration = Duration(seconds: 180);
+
+  @override
+  void initState() {
+    super.initState();
+    _descriptionController.addListener(_onDescriptionChanged);
+  }
+
+  void _onDescriptionChanged() {
+    final repo = widget.feedRepository;
+    if (repo == null) return;
+    final token = widget.accessToken;
+    final value = _descriptionController.value;
+    final cursor = value.selection.baseOffset;
+    if (cursor < 0 || cursor > value.text.length) {
+      _clearHashtagSuggestions();
+      return;
+    }
+    final beforeCursor = value.text.substring(0, cursor);
+    final match = RegExp(r'(?:^|\s)#([a-zA-Z0-9_]*)$').firstMatch(beforeCursor);
+    if (match == null) {
+      _clearHashtagSuggestions();
+      return;
+    }
+    final prefix = match.group(1) ?? '';
+    if (prefix.isEmpty) {
+      _hashtagDebounce?.cancel();
+      _activeHashtagPrefix = '';
+      _hashtagDebounce = Timer(const Duration(milliseconds: 250), () async {
+        try {
+          final trending = await repo.getTrendingHashtags(
+            accessToken: token,
+            limit: 8,
+          );
+          if (!mounted) return;
+          setState(() => _hashtagSuggestions = trending);
+        } catch (_) {}
+      });
+      return;
+    }
+    if (prefix == _activeHashtagPrefix) return;
+    _activeHashtagPrefix = prefix;
+    _hashtagDebounce?.cancel();
+    _hashtagDebounce = Timer(const Duration(milliseconds: 300), () async {
+      try {
+        final results = await repo.searchHashtags(
+          query: prefix,
+          accessToken: token,
+          limit: 8,
+        );
+        if (!mounted || _activeHashtagPrefix != prefix) return;
+        setState(() => _hashtagSuggestions = results);
+      } catch (_) {
+        if (mounted) setState(() => _hashtagSuggestions = const []);
+      }
+    });
+  }
+
+  void _clearHashtagSuggestions() {
+    _hashtagDebounce?.cancel();
+    if (_hashtagSuggestions.isNotEmpty || _activeHashtagPrefix.isNotEmpty) {
+      setState(() {
+        _hashtagSuggestions = const [];
+        _activeHashtagPrefix = '';
+      });
+    }
+  }
+
+  void _applyHashtagSuggestion(HashtagSummary tag) {
+    final value = _descriptionController.value;
+    final cursor = value.selection.baseOffset;
+    if (cursor < 0 || cursor > value.text.length) return;
+    final beforeCursor = value.text.substring(0, cursor);
+    final match = RegExp(r'(?:^|\s)#([a-zA-Z0-9_]*)$').firstMatch(beforeCursor);
+    if (match == null) return;
+    final hashIndex = beforeCursor.lastIndexOf('#');
+    if (hashIndex < 0) return;
+    final replacement = '#${tag.name} ';
+    final updatedText =
+        value.text.substring(0, hashIndex) +
+        replacement +
+        value.text.substring(cursor);
+    final nextOffset = hashIndex + replacement.length;
+    _descriptionController.value = TextEditingValue(
+      text: updatedText,
+      selection: TextSelection.collapsed(offset: nextOffset),
+    );
+    _clearHashtagSuggestions();
+  }
 
   Future<void> _pickVideo(ImageSource source) async {
     try {
@@ -237,8 +334,10 @@ class _UploadPageState extends State<UploadPage> {
 
   @override
   void dispose() {
+    _hashtagDebounce?.cancel();
     _cancelToken?.cancel('Halaman ditutup.');
     _titleController.dispose();
+    _descriptionController.removeListener(_onDescriptionChanged);
     _descriptionController.dispose();
     super.dispose();
   }
@@ -291,10 +390,28 @@ class _UploadPageState extends State<UploadPage> {
             maxLines: 3,
             decoration: const InputDecoration(
               labelText: 'Deskripsi Video (opsional)',
-              hintText: 'Ceritakan kisah unik videomu di sini... 🐒',
+              hintText: 'Ceritakan kisah unik videomu di sini... #mokibox 🐒',
               border: OutlineInputBorder(),
             ),
           ),
+          if (_hashtagSuggestions.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            SizedBox(
+              height: 40,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: _hashtagSuggestions.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 8),
+                itemBuilder: (context, index) {
+                  final tag = _hashtagSuggestions[index];
+                  return ActionChip(
+                    label: Text('#${tag.name} (${tag.videosCount})'),
+                    onPressed: () => _applyHashtagSuggestion(tag),
+                  );
+                },
+              ),
+            ),
+          ],
           const SizedBox(height: 8),
           if (_progress != null) ...[
             LinearProgressIndicator(value: _progress),

@@ -1,5 +1,4 @@
 
-import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:image_cropper/image_cropper.dart';
 import 'package:image_picker/image_picker.dart';
@@ -11,7 +10,9 @@ import '../../../core/media/hls_controller.dart';
 import '../../../core/network/api_error.dart';
 import '../../dm/presentation/dm_badge_button.dart';
 import '../../dm/presentation/dm_chat_page.dart';
+import '../../feed/data/feed_repository.dart';
 import '../../feed/models/video.dart';
+import '../../feed/presentation/video_share_sheet.dart';
 import '../../social/data/social_repository.dart';
 import '../../social/models/social_models.dart';
 import '../../social/presentation/comments_sheet.dart';
@@ -23,6 +24,7 @@ class ProfilePage extends StatefulWidget {
     required this.repository,
     required this.accessToken,
     this.socialRepository,
+    this.feedRepository,
     this.userId,
     this.onDeleteAccount,
     this.onLogout,
@@ -32,6 +34,7 @@ class ProfilePage extends StatefulWidget {
   final Future<void> Function()? onLogout;
   final UserRepository repository;
   final SocialRepository? socialRepository;
+  final FeedRepository? feedRepository;
   final String? accessToken;
   final String? userId;
   final Future<void> Function()? onDeleteAccount;
@@ -143,6 +146,10 @@ class _ProfilePageState extends State<ProfilePage> {
       likedByMe: v.likedByMe,
       isOwner: v.isOwner,
       user: v.user,
+      hashtags: v.hashtags,
+      canDownload: v.canDownload,
+      allowDownload: v.allowDownload,
+      shareUrl: v.shareUrl,
     );
   }
 
@@ -166,6 +173,73 @@ class _ProfilePageState extends State<ProfilePage> {
           backgroundColor: Color(0xFF10B981),
           behavior: SnackBarBehavior.floating,
         ),
+      );
+    }
+  }
+
+  Future<void> _changeUsername() async {
+    final profile = _profile;
+    final token = widget.accessToken;
+    if (profile == null || token == null || token.isEmpty) return;
+    final updated = await showDialog<UserProfile>(
+      context: context,
+      builder: (context) => _ChangeUsernameDialog(
+        profile: profile,
+        repository: widget.repository,
+        accessToken: token,
+      ),
+    );
+    if (updated != null && mounted) {
+      setState(() {
+        _profile = profile.copyWith(
+          username: updated.username,
+          usernameChangedAt: updated.usernameChangedAt ?? DateTime.now(),
+        );
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Username berhasil diubah ke @${updated.username}'),
+          backgroundColor: const Color(0xFF10B981),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
+  Future<void> _togglePrivacyQuick() async {
+    final profile = _profile;
+    final token = widget.accessToken;
+    if (profile == null || token == null || token.isEmpty) return;
+    final nextPrivate = !profile.isPrivate;
+    setState(() => _profile = profile.copyWith(isPrivate: nextPrivate));
+    try {
+      final updated = await widget.repository.updateMe(
+        accessToken: token,
+        isPrivate: nextPrivate,
+      );
+      if (!mounted) return;
+      setState(() {
+        _profile = profile.copyWith(
+          isPrivate: updated.isPrivate,
+          displayName: updated.displayName,
+          bio: updated.bio,
+          avatarUrl: updated.avatarUrl,
+        );
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            updated.isPrivate
+                ? 'Akun sekarang bersifat privat'
+                : 'Akun sekarang bersifat publik',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _profile = profile);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal mengubah privasi akun: $e')),
       );
     }
   }
@@ -426,24 +500,7 @@ class _ProfilePageState extends State<ProfilePage> {
 
     final enrichedVideos = _videos.map((v) {
       if (v.user == null && profileUser != null) {
-        return Video(
-          id: v.id,
-          userId: v.userId,
-          title: v.title,
-          description: v.description,
-          durationSeconds: v.durationSeconds,
-          status: v.status,
-          retryCount: v.retryCount,
-          likesCount: v.likesCount,
-          viewsCount: v.viewsCount,
-          commentsCount: v.commentsCount,
-          createdAt: v.createdAt,
-          thumbnailUrl: v.thumbnailUrl,
-          hlsPlaylistUrl: v.hlsPlaylistUrl,
-          likedByMe: v.likedByMe,
-          isOwner: v.isOwner,
-          user: profileUser,
-        );
+        return v.copyWith(user: profileUser);
       }
       return v;
     }).toList();
@@ -456,6 +513,7 @@ class _ProfilePageState extends State<ProfilePage> {
           accessToken: widget.accessToken,
           socialRepository: widget.socialRepository,
           userRepository: widget.repository,
+          feedRepository: widget.feedRepository,
         ),
       ),
     ).then((_) {
@@ -508,6 +566,8 @@ class _ProfilePageState extends State<ProfilePage> {
                 profile: profile,
                 isSelf: isSelf,
                 onEdit: _editProfile,
+                onChangeUsername: _changeUsername,
+                onTogglePrivacy: _togglePrivacyQuick,
                 onEditAvatar: _openAvatarPickerSheet,
                 onFollow: _toggleFollow,
                 onFollowers: () => _showConnections(true),
@@ -559,6 +619,19 @@ class _ProfilePageState extends State<ProfilePage> {
                         video: _videos[index],
                         isSelf: isSelf,
                         onTap: () => _openVideo(index),
+                        onShare: widget.feedRepository == null
+                            ? null
+                            : () => showVideoShareSheet(
+                                context,
+                                video: _videos[index],
+                                repository: widget.feedRepository!,
+                                accessToken: widget.accessToken,
+                                onVideoUpdated: (updated) {
+                                  if (mounted) {
+                                    setState(() => _videos[index] = updated);
+                                  }
+                                },
+                              ),
                         onDelete: () => _deleteVideo(_videos[index]),
                       ),
                     ),
@@ -585,6 +658,8 @@ class _ProfileHeader extends StatelessWidget {
     required this.profile,
     required this.isSelf,
     required this.onEdit,
+    required this.onChangeUsername,
+    required this.onTogglePrivacy,
     required this.onEditAvatar,
     required this.onFollow,
     required this.onFollowers,
@@ -599,6 +674,8 @@ class _ProfileHeader extends StatelessWidget {
   final UserProfile profile;
   final bool isSelf;
   final VoidCallback onEdit;
+  final VoidCallback onChangeUsername;
+  final VoidCallback onTogglePrivacy;
   final VoidCallback onEditAvatar;
   final VoidCallback onFollow;
   final VoidCallback onFollowers;
@@ -626,10 +703,43 @@ class _ProfileHeader extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 12),
-          Text(
-            '@${profile.username}',
-            style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (profile.isPrivate) ...[
+                const Icon(Icons.lock_outline, size: 16, color: Color(0xFFC6F432)),
+                const SizedBox(width: 4),
+              ],
+              Text(
+                '@${profile.username}',
+                style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+              ),
+              if (isSelf) ...[
+                const SizedBox(width: 4),
+                IconButton(
+                  tooltip: 'Ganti username',
+                  onPressed: onChangeUsername,
+                  icon: const Icon(Icons.edit_outlined, size: 16),
+                  visualDensity: VisualDensity.compact,
+                ),
+              ],
+            ],
           ),
+          if (isSelf) ...[
+            const SizedBox(height: 4),
+            ActionChip(
+              avatar: Icon(
+                profile.isPrivate ? Icons.lock_outline : Icons.public,
+                size: 16,
+              ),
+              label: Text(
+                profile.isPrivate ? 'Akun Privat' : 'Akun Publik',
+                style: const TextStyle(fontSize: 12),
+              ),
+              onPressed: onTogglePrivacy,
+              visualDensity: VisualDensity.compact,
+            ),
+          ],
           if (name != profile.username) ...[
             const SizedBox(height: 2),
             Text(
@@ -787,12 +897,14 @@ class _VideoTile extends StatelessWidget {
     required this.isSelf,
     required this.onTap,
     required this.onDelete,
+    this.onShare,
   });
 
   final Video video;
   final bool isSelf;
   final VoidCallback onTap;
   final VoidCallback onDelete;
+  final VoidCallback? onShare;
 
   @override
   Widget build(BuildContext context) {
@@ -882,10 +994,19 @@ class _VideoTile extends StatelessWidget {
                   child: PopupMenuButton<String>(
                     icon: const Icon(Icons.more_vert, color: Colors.white),
                     onSelected: (value) {
+                      if (value == 'share') onShare?.call();
                       if (value == 'delete') onDelete();
                     },
-                    itemBuilder: (context) => const [
-                      PopupMenuItem(value: 'delete', child: Text('Hapus video')),
+                    itemBuilder: (context) => [
+                      if (onShare != null)
+                        const PopupMenuItem(
+                          value: 'share',
+                          child: Text('Bagikan & izin unduh'),
+                        ),
+                      const PopupMenuItem(
+                        value: 'delete',
+                        child: Text('Hapus video'),
+                      ),
                     ],
                   ),
                 ),
@@ -948,8 +1069,31 @@ class _EditProfileDialogState extends State<_EditProfileDialog> {
   late final _avatarUrl = TextEditingController(
     text: widget.profile.avatarUrl ?? '',
   );
+  late String _currentUsername = widget.profile.username;
+  late DateTime? _usernameChangedAt = widget.profile.usernameChangedAt;
   late bool _isPrivate = widget.profile.isPrivate;
+  late bool _defaultAllowDownload = widget.profile.defaultAllowDownload;
   bool _saving = false;
+
+  Future<void> _openChangeUsername() async {
+    final updated = await showDialog<UserProfile>(
+      context: context,
+      builder: (_) => _ChangeUsernameDialog(
+        profile: widget.profile.copyWith(
+          username: _currentUsername,
+          usernameChangedAt: _usernameChangedAt,
+        ),
+        repository: widget.repository,
+        accessToken: widget.accessToken,
+      ),
+    );
+    if (updated != null && mounted) {
+      setState(() {
+        _currentUsername = updated.username;
+        _usernameChangedAt = updated.usernameChangedAt ?? DateTime.now();
+      });
+    }
+  }
 
   Future<void> _save() async {
     final newDisplayName = _displayName.text.trim();
@@ -966,30 +1110,29 @@ class _EditProfileDialogState extends State<_EditProfileDialog> {
             ? newAvatarUrl
             : null,
         isPrivate: _isPrivate != widget.profile.isPrivate ? _isPrivate : null,
+        defaultAllowDownload:
+            _defaultAllowDownload != widget.profile.defaultAllowDownload
+            ? _defaultAllowDownload
+            : null,
       );
 
       final effectiveProfile = result.copyWith(
+        username: _currentUsername,
+        usernameChangedAt: _usernameChangedAt,
         displayName: newDisplayName.isNotEmpty ? newDisplayName : null,
         bio: newBio.isNotEmpty ? newBio : result.bio,
         avatarUrl: newAvatarUrl.isNotEmpty ? newAvatarUrl : result.avatarUrl,
         isPrivate: _isPrivate,
+        defaultAllowDownload: _defaultAllowDownload,
       );
 
       if (mounted) Navigator.of(context).pop(effectiveProfile);
     } catch (e) {
       if (mounted) {
         setState(() => _saving = false);
-        String message = 'Profil gagal disimpan.';
-        if (e is DioException) {
-          final resData = e.response?.data;
-          if (resData is Map && resData['error'] != null) {
-            final err = resData['error'];
-            if (err is Map && err['message'] != null) {
-              message = 'Gagal: ${err['message']}';
-            } else if (err is String) {
-              message = 'Gagal: $err';
-            }
-          }
+        var message = 'Profil gagal disimpan.';
+        if (e is ApiError) {
+          message = 'Gagal: ${e.message}';
         }
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -1125,6 +1268,17 @@ class _EditProfileDialogState extends State<_EditProfileDialog> {
             ),
           ),
           const SizedBox(height: 12),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.alternate_email_rounded),
+            title: Text('@$_currentUsername'),
+            subtitle: const Text('Username (maks. 1x per 7 hari)'),
+            trailing: TextButton(
+              onPressed: _saving ? null : _openChangeUsername,
+              child: const Text('Ubah'),
+            ),
+          ),
+          const SizedBox(height: 4),
           TextField(
             controller: _displayName,
             maxLength: 100,
@@ -1144,8 +1298,16 @@ class _EditProfileDialogState extends State<_EditProfileDialog> {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('Akun privat'),
+            subtitle: const Text('Hanya pengikut yang dapat melihat video kamu'),
             value: _isPrivate,
             onChanged: (value) => setState(() => _isPrivate = value),
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Izinkan unduh video baru'),
+            subtitle: const Text('Pengaturan default untuk unggahan berikutnya'),
+            value: _defaultAllowDownload,
+            onChanged: (value) => setState(() => _defaultAllowDownload = value),
           ),
         ],
       ),
@@ -1167,6 +1329,163 @@ class _EditProfileDialogState extends State<_EditProfileDialog> {
       ),
     ],
   );
+}
+
+class _ChangeUsernameDialog extends StatefulWidget {
+  const _ChangeUsernameDialog({
+    required this.profile,
+    required this.repository,
+    required this.accessToken,
+  });
+
+  final UserProfile profile;
+  final UserRepository repository;
+  final String accessToken;
+
+  @override
+  State<_ChangeUsernameDialog> createState() => _ChangeUsernameDialogState();
+}
+
+class _ChangeUsernameDialogState extends State<_ChangeUsernameDialog> {
+  final _formKey = GlobalKey<FormState>();
+  late final _controller = TextEditingController(text: widget.profile.username);
+  bool _saving = false;
+  String? _error;
+
+  String? _validateUsername(String? raw) {
+    final value = (raw ?? '').trim().toLowerCase();
+    if (value.length < 3 || value.length > 30) {
+      return 'Panjang username harus 3–30 karakter';
+    }
+    if (!RegExp(r'^[a-z0-9._]+$').hasMatch(value)) {
+      return 'Hanya huruf kecil a-z, angka 0-9, titik, atau garis bawah';
+    }
+    if (value.startsWith('.') ||
+        value.endsWith('.') ||
+        value.contains('..')) {
+      return 'Tidak boleh diawali/diakhiri titik atau titik berurutan';
+    }
+    if (value.startsWith('deleted_')) {
+      return 'Prefix deleted_ tidak diizinkan';
+    }
+    if (value == widget.profile.username.toLowerCase()) {
+      return 'Username baru harus berbeda dari yang sekarang';
+    }
+    return null;
+  }
+
+  String _formatCooldown(DateTime nextAllowed) {
+    final diff = nextAllowed.difference(DateTime.now());
+    if (diff.inDays >= 1) return '${diff.inDays} hari lagi';
+    if (diff.inHours >= 1) return '${diff.inHours} jam lagi';
+    return '${diff.inMinutes.clamp(1, 59)} menit lagi';
+  }
+
+  Future<void> _submit() async {
+    if (!_formKey.currentState!.validate() || _saving) return;
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      final updated = await widget.repository.updateMyUsername(
+        accessToken: widget.accessToken,
+        username: _controller.text.trim().toLowerCase(),
+      );
+      if (mounted) Navigator.of(context).pop(updated);
+    } on ApiError catch (e) {
+      if (!mounted) return;
+      final msg = switch (e.code) {
+        'USERNAME_TAKEN' => 'Username sudah dipakai pengguna lain.',
+        'USERNAME_CHANGE_COOLDOWN' =>
+          'Username baru bisa diganti sekali setiap 7 hari. ${e.message}',
+        _ => e.message,
+      };
+      setState(() {
+        _saving = false;
+        _error = msg;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _error = 'Gagal mengubah username: $e';
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final nextChange = widget.profile.nextUsernameChangeAt;
+    final inCooldown =
+        nextChange != null && nextChange.isAfter(DateTime.now());
+    return AlertDialog(
+      title: const Text('Ganti Username'),
+      content: Form(
+        key: _formKey,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Username hanya bisa diganti maksimal 1 kali setiap 7 hari.',
+              style: TextStyle(color: Colors.white70, fontSize: 13),
+            ),
+            if (inCooldown) ...[
+              const SizedBox(height: 8),
+              Text(
+                'Cooldown aktif: dapat diganti ${_formatCooldown(nextChange)}.',
+                style: const TextStyle(color: Colors.orangeAccent, fontSize: 12),
+              ),
+            ],
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _controller,
+              maxLength: 30,
+              autocorrect: false,
+              decoration: const InputDecoration(
+                labelText: 'Username baru',
+                prefixText: '@',
+              ),
+              validator: _validateUsername,
+            ),
+            if (_error != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _error!,
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.error,
+                  fontSize: 12,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.pop(context),
+          child: const Text('Batal'),
+        ),
+        FilledButton(
+          onPressed: (_saving || inCooldown) ? null : _submit,
+          child: _saving
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Text('Simpan'),
+        ),
+      ],
+    );
+  }
 }
 
 class _ConnectionsSheet extends StatefulWidget {
@@ -1313,6 +1632,7 @@ class ProfileVideoViewerPage extends StatefulWidget {
     required this.accessToken,
     this.socialRepository,
     this.userRepository,
+    this.feedRepository,
     super.key,
   });
 
@@ -1321,6 +1641,7 @@ class ProfileVideoViewerPage extends StatefulWidget {
   final String? accessToken;
   final SocialRepository? socialRepository;
   final UserRepository? userRepository;
+  final FeedRepository? feedRepository;
 
   @override
   State<ProfileVideoViewerPage> createState() => _ProfileVideoViewerPageState();
@@ -1646,6 +1967,19 @@ class _ProfileVideoViewerPageState extends State<ProfileVideoViewerPage>
               onRetry: () => _initializePlayer(index, isRetry: true),
               onLike: () => _toggleLike(index),
               onComment: () => _openComments(index),
+              onShare: widget.feedRepository == null
+                  ? null
+                  : () => showVideoShareSheet(
+                      context,
+                      video: _videos[index],
+                      repository: widget.feedRepository!,
+                      accessToken: widget.accessToken,
+                      onVideoUpdated: (updated) {
+                        if (mounted) {
+                          setState(() => _videos[index] = updated);
+                        }
+                      },
+                    ),
               onFollow: () => _toggleFollow(index),
               isLiked: _videos[index].likedByMe,
               isFollowing: _followStates[_videos[index].user?.id] ?? false,
@@ -1682,6 +2016,7 @@ class _ViewerItem extends StatelessWidget {
     required this.onFollow,
     required this.isLiked,
     required this.isFollowing,
+    this.onShare,
   });
 
   final Video video;
@@ -1694,6 +2029,7 @@ class _ViewerItem extends StatelessWidget {
   final VoidCallback onLike;
   final VoidCallback onComment;
   final VoidCallback onFollow;
+  final VoidCallback? onShare;
   final bool isLiked;
   final bool isFollowing;
 
@@ -1925,6 +2261,13 @@ class _ViewerItem extends StatelessWidget {
                   tooltip: 'Buka komentar',
                   onPressed: onComment,
                 ),
+                if (onShare != null)
+                  _ViewerButton(
+                    icon: Icons.share_rounded,
+                    label: 'Bagikan',
+                    tooltip: 'Bagikan & Unduh',
+                    onPressed: onShare!,
+                  ),
                 if (video.user != null)
                   _ViewerButton(
                     icon: isFollowing

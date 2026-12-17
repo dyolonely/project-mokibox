@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../data/feed_repository.dart';
+import '../models/hashtag.dart';
 import '../models/video.dart';
 
 sealed class SearchSelection {
@@ -21,9 +22,15 @@ class UserSearchSelection extends SearchSelection {
   final UserSummary user;
 }
 
+class HashtagSearchSelection extends SearchSelection {
+  const HashtagSearchSelection(this.hashtag);
+
+  final HashtagSummary hashtag;
+}
+
 class VideoSearchDelegate extends SearchDelegate<SearchSelection?> {
   VideoSearchDelegate({required this.repository, required this.accessToken})
-    : super(searchFieldLabel: 'Cari video atau username');
+    : super(searchFieldLabel: 'Cari video, #hashtag, atau @username');
 
   final FeedRepository repository;
   final String accessToken;
@@ -53,11 +60,10 @@ class VideoSearchDelegate extends SearchDelegate<SearchSelection?> {
 
   Widget _buildSearchResults(BuildContext context) {
     if (query.trim().isEmpty) {
-      return const Center(
-        child: Text(
-          'Cari video atau akun Moki.',
-          style: TextStyle(color: Colors.white70),
-        ),
+      return _TrendingHashtagsView(
+        repository: repository,
+        accessToken: accessToken,
+        onSelect: (tag) => close(context, HashtagSearchSelection(tag)),
       );
     }
 
@@ -66,6 +72,98 @@ class VideoSearchDelegate extends SearchDelegate<SearchSelection?> {
       repository: repository,
       accessToken: accessToken,
       onSelect: (selection) => close(context, selection),
+    );
+  }
+}
+
+class _TrendingHashtagsView extends StatefulWidget {
+  const _TrendingHashtagsView({
+    required this.repository,
+    required this.accessToken,
+    required this.onSelect,
+  });
+
+  final FeedRepository repository;
+  final String accessToken;
+  final ValueChanged<HashtagSummary> onSelect;
+
+  @override
+  State<_TrendingHashtagsView> createState() => _TrendingHashtagsViewState();
+}
+
+class _TrendingHashtagsViewState extends State<_TrendingHashtagsView> {
+  List<HashtagSummary> _trending = const [];
+  bool _loading = true;
+  Object? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final tags = await widget.repository.getTrendingHashtags(
+        accessToken: widget.accessToken,
+      );
+      if (!mounted) return;
+      setState(() {
+        _trending = tags;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = e;
+        _loading = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_error != null || _trending.isEmpty) {
+      return const Center(
+        child: Text(
+          'Cari video, #hashtag, atau akun Moki.',
+          style: TextStyle(color: Colors.white70),
+        ),
+      );
+    }
+    return ListView(
+      padding: const EdgeInsets.only(bottom: 24),
+      children: [
+        const _SearchSectionHeader(title: 'Hashtag Trending (24 jam)'),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final tag in _trending)
+                ActionChip(
+                  avatar: const Text(
+                    '#',
+                    style: TextStyle(
+                      color: Color(0xFFC6F432),
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  label: Text('${tag.name} (${tag.videosCount})'),
+                  onPressed: () => widget.onSelect(tag),
+                ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }
@@ -92,6 +190,7 @@ class _RemoteSearchResultsState extends State<_RemoteSearchResults> {
 
   final _videos = <Video>[];
   final _users = <UserSummary>[];
+  final _hashtags = <HashtagSummary>[];
   Timer? _debounce;
   String? _nextCursor;
   Object? _error;
@@ -100,6 +199,7 @@ class _RemoteSearchResultsState extends State<_RemoteSearchResults> {
   bool _hasMore = false;
 
   String get _normalizedQuery => normalizeSearchQuery(widget.query);
+  String get _normalizedHashtagQuery => normalizeHashtagName(widget.query);
 
   @override
   void initState() {
@@ -119,10 +219,12 @@ class _RemoteSearchResultsState extends State<_RemoteSearchResults> {
     void reset() {
       _videos.clear();
       _users.clear();
+      _hashtags.clear();
       _nextCursor = null;
       _hasMore = false;
       _error = null;
-      _isLoading = _normalizedQuery.isNotEmpty;
+      _isLoading =
+          _normalizedQuery.isNotEmpty || _normalizedHashtagQuery.isNotEmpty;
     }
 
     if (notify) {
@@ -130,7 +232,7 @@ class _RemoteSearchResultsState extends State<_RemoteSearchResults> {
     } else {
       reset();
     }
-    if (_normalizedQuery.isEmpty) return;
+    if (_normalizedQuery.isEmpty && _normalizedHashtagQuery.isEmpty) return;
 
     _debounce = Timer(_debounceDuration, () => _loadPage(generation));
   }
@@ -142,13 +244,34 @@ class _RemoteSearchResultsState extends State<_RemoteSearchResults> {
       _error = null;
     });
     try {
-      final page = await widget.repository.search(
-        accessToken: widget.accessToken,
-        query: _normalizedQuery,
-        cursor: cursor,
-      );
+      final searchQuery = _normalizedHashtagQuery.isNotEmpty &&
+              widget.query.trim().startsWith('#')
+          ? _normalizedHashtagQuery
+          : _normalizedQuery;
+      final pageFuture = searchQuery.isEmpty
+          ? Future.value(
+              const SearchResultsPage(users: [], videos: [], nextCursor: null),
+            )
+          : widget.repository.search(
+              accessToken: widget.accessToken,
+              query: searchQuery,
+              cursor: cursor,
+            );
+      final hashtagsFuture = (cursor == null &&
+              _normalizedHashtagQuery.isNotEmpty)
+          ? widget.repository
+              .searchHashtags(
+                query: _normalizedHashtagQuery,
+                accessToken: widget.accessToken,
+              )
+              .catchError((_) => const <HashtagSummary>[])
+          : Future.value(const <HashtagSummary>[]);
+
+      final page = await pageFuture;
+      final hashtags = await hashtagsFuture;
       if (!mounted || generation != _requestGeneration) return;
       setState(() {
+        if (cursor == null) _hashtags.addAll(hashtags);
         _videos.addAll(page.videos);
         _users.addAll(page.users);
         _nextCursor = page.nextCursor;
@@ -172,13 +295,19 @@ class _RemoteSearchResultsState extends State<_RemoteSearchResults> {
 
   @override
   Widget build(BuildContext context) {
-    if (_isLoading && _videos.isEmpty && _users.isEmpty) {
+    if (_isLoading &&
+        _videos.isEmpty &&
+        _users.isEmpty &&
+        _hashtags.isEmpty) {
       return const Center(child: CircularProgressIndicator());
     }
-    if (_error != null && _videos.isEmpty && _users.isEmpty) {
+    if (_error != null &&
+        _videos.isEmpty &&
+        _users.isEmpty &&
+        _hashtags.isEmpty) {
       return _SearchError(error: _error!, onRetry: _retry);
     }
-    if (_videos.isEmpty && _users.isEmpty) {
+    if (_videos.isEmpty && _users.isEmpty && _hashtags.isEmpty) {
       return const Center(
         child: Text(
           'Tidak ada hasil pencarian.',
@@ -189,6 +318,25 @@ class _RemoteSearchResultsState extends State<_RemoteSearchResults> {
 
     return ListView(
       children: [
+        if (_hashtags.isNotEmpty) ...[
+          const _SearchSectionHeader(title: 'Hashtag'),
+          for (final tag in _hashtags)
+            ListTile(
+              leading: const CircleAvatar(
+                backgroundColor: Color(0xFF1B2420),
+                child: Text(
+                  '#',
+                  style: TextStyle(
+                    color: Color(0xFFC6F432),
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+              title: Text('#${tag.name}'),
+              subtitle: Text('${tag.videosCount} video'),
+              onTap: () => widget.onSelect(HashtagSearchSelection(tag)),
+            ),
+        ],
         if (_videos.isNotEmpty) ...[
           const _SearchSectionHeader(title: 'Video'),
           for (final video in _videos)

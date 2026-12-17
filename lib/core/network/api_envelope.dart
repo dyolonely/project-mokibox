@@ -31,3 +31,12 @@ class PaginatedResponse<T> {
   final List<T> data;
   final String? nextCursor;
 }
+
+Map<String, dynamic> unwrapDataMap(Object? body) {
+  final map = Map<String, dynamic>.from(body as Map);
+  final inner = map['data'];
+  if (inner is Map) {
+    return Map<String, dynamic>.from(inner);
+  }
+  return map;
+}

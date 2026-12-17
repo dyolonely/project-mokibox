@@ -1,8 +1,8 @@
 import 'package:cross_file/cross_file.dart';
-import 'package:dio/dio.dart';
 
 import '../../../core/network/api_client.dart';
 import '../../../core/network/api_envelope.dart';
+import '../../../core/network/api_error.dart';
 import '../../feed/models/video.dart';
 import '../../social/models/social_models.dart';
 import '../models/user_profile.dart';
@@ -54,6 +54,7 @@ class UserRepository {
     String? bio,
     String? avatarUrl,
     bool? isPrivate,
+    bool? defaultAllowDownload,
   }) async {
     final data = <String, dynamic>{};
     if (displayName != null && displayName.trim().isNotEmpty) {
@@ -68,6 +69,9 @@ class UserRepository {
     if (isPrivate != null) {
       data['is_private'] = isPrivate;
     }
+    if (defaultAllowDownload != null) {
+      data['default_allow_download'] = defaultAllowDownload;
+    }
 
     try {
       final response = await _apiClient.put(
@@ -75,13 +79,10 @@ class UserRepository {
         accessToken: accessToken,
         data: data,
       );
-      return ApiEnvelope.fromJson(
-        response.data as Map<String, dynamic>,
-        (value) => UserProfile.fromJson(value as Map<String, dynamic>),
-      ).data;
-    } on DioException catch (e) {
-      // Fallback jika backend mengharapkan field 'name' atau 'displayName'
-      if ((e.response?.statusCode == 400 || e.response?.statusCode == 422) &&
+      return UserProfile.fromJson(unwrapDataMap(response.data));
+    } on ApiError catch (e) {
+      // Fallback jika backend mengharapkan field 'name'
+      if ((e.statusCode == 400 || e.statusCode == 422) &&
           displayName != null &&
           displayName.trim().isNotEmpty) {
         try {
@@ -93,16 +94,25 @@ class UserRepository {
             accessToken: accessToken,
             data: fallbackData,
           );
-          return ApiEnvelope.fromJson(
-            res.data as Map<String, dynamic>,
-            (value) => UserProfile.fromJson(value as Map<String, dynamic>),
-          ).data;
+          return UserProfile.fromJson(unwrapDataMap(res.data));
         } catch (_) {
           // Lanjut rethrow error asli jika fallback gagal
         }
       }
       rethrow;
     }
+  }
+
+  Future<UserProfile> updateMyUsername({
+    required String accessToken,
+    required String username,
+  }) async {
+    final response = await _apiClient.put(
+      '/api/users/me/username',
+      accessToken: accessToken,
+      data: {'username': username.trim().toLowerCase()},
+    );
+    return UserProfile.fromJson(unwrapDataMap(response.data));
   }
 
   /// Upload foto profil via alur R2: upload-intent -> PUT file -> confirm.

@@ -2,10 +2,12 @@ import 'package:flutter/material.dart';
 
 import '../../../core/network/api_envelope.dart';
 import '../../dm/presentation/dm_badge_button.dart';
+import '../../profile/data/user_repository.dart';
 import '../data/marketplace_repository.dart';
 import '../models/listing.dart';
 import 'create_listing_page.dart';
 import 'listing_detail_page.dart';
+import 'moderation_reports_page.dart';
 
 enum MarketplaceTab { browse, mine, favorites }
 
@@ -13,11 +15,13 @@ class MarketplacePage extends StatefulWidget {
   const MarketplacePage({
     required this.repository,
     required this.accessToken,
+    this.userRepository,
     super.key,
   });
 
   final MarketplaceRepository repository;
   final String? accessToken;
+  final UserRepository? userRepository;
 
   @override
   State<MarketplacePage> createState() => _MarketplacePageState();
@@ -31,6 +35,8 @@ class _MarketplacePageState extends State<MarketplacePage> {
   MarketplaceTab _tab = MarketplaceTab.browse;
   String? _category;
   String? _cursor;
+  String? _currentUserId;
+  bool _isModerator = false;
   Object? _error;
   bool _loading = true;
   bool _loadingMore = false;
@@ -49,6 +55,7 @@ class _MarketplacePageState extends State<MarketplacePage> {
       }
     });
     _loadCategories();
+    _loadViewerContext();
     _load();
   }
 
@@ -57,7 +64,33 @@ class _MarketplacePageState extends State<MarketplacePage> {
     super.didUpdateWidget(old);
     if (old.accessToken != widget.accessToken) {
       _loadCategories();
+      _loadViewerContext();
       _load();
+    }
+  }
+
+  Future<void> _loadViewerContext() async {
+    final token = _token;
+    if (token == null || token.isEmpty) {
+      if (mounted) {
+        setState(() {
+          _currentUserId = null;
+          _isModerator = false;
+        });
+      }
+      return;
+    }
+    if (widget.userRepository != null) {
+      try {
+        final me = await widget.userRepository!.getMe(token);
+        if (mounted) setState(() => _currentUserId = me.id);
+      } catch (_) {}
+    }
+    try {
+      await widget.repository.listModerationReports(token: token, limit: 1);
+      if (mounted) setState(() => _isModerator = true);
+    } catch (_) {
+      if (mounted) setState(() => _isModerator = false);
     }
   }
 
@@ -134,6 +167,22 @@ class _MarketplacePageState extends State<MarketplacePage> {
           repository: widget.repository,
           accessToken: _token!,
           listing: listing,
+          currentUserId: _currentUserId,
+          categories: _categories,
+        ),
+      ),
+    );
+    if (mounted) _load();
+  }
+
+  Future<void> _openModeration() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ModerationReportsPage(
+          repository: widget.repository,
+          accessToken: _token!,
+          currentUserId: _currentUserId,
+          categories: _categories,
         ),
       ),
     );
@@ -166,7 +215,15 @@ class _MarketplacePageState extends State<MarketplacePage> {
           'Pasar',
           style: TextStyle(fontWeight: FontWeight.w800),
         ),
-        actions: const [DmBadgeButton()],
+        actions: [
+          if (loggedIn && _isModerator)
+            IconButton(
+              tooltip: 'Moderasi laporan',
+              onPressed: _openModeration,
+              icon: const Icon(Icons.admin_panel_settings_outlined),
+            ),
+          const DmBadgeButton(),
+        ],
       ),
       floatingActionButton: loggedIn
           ? FloatingActionButton.extended(

@@ -11,6 +11,8 @@ class UserProfile {
     this.isFollowing,
     this.followerCount,
     this.followingCount,
+    this.usernameChangedAt,
+    this.defaultAllowDownload = true,
   });
 
   factory UserProfile.fromJson(Map<String, dynamic> json) {
@@ -46,6 +48,9 @@ class UserProfile {
         (counts?['followings_count'] as num?)?.toInt() ??
         (counts?['following'] as num?)?.toInt();
 
+    final defaultAllowRaw =
+        json['default_allow_download'] ?? json['defaultAllowDownload'];
+
     return UserProfile(
       id: json['id']?.toString() ?? '',
       username: json['username']?.toString() ?? '',
@@ -65,6 +70,12 @@ class UserProfile {
       isFollowing: json['is_following'] as bool? ?? json['isFollowing'] as bool?,
       followerCount: follower ?? 0,
       followingCount: following ?? 0,
+      usernameChangedAt: DateTime.tryParse(
+        json['username_changed_at']?.toString() ??
+            json['usernameChangedAt']?.toString() ??
+            '',
+      ),
+      defaultAllowDownload: defaultAllowRaw is bool ? defaultAllowRaw : true,
     );
   }
 
@@ -79,8 +90,14 @@ class UserProfile {
   final bool? isFollowing;
   final int? followerCount;
   final int? followingCount;
+  final DateTime? usernameChangedAt;
+  final bool defaultAllowDownload;
+
+  DateTime? get nextUsernameChangeAt =>
+      usernameChangedAt?.add(const Duration(days: 7));
 
   UserProfile copyWith({
+    String? username,
     String? displayName,
     String? bio,
     String? avatarUrl,
@@ -89,10 +106,12 @@ class UserProfile {
     bool? isFollowing,
     int? followerCount,
     int? followingCount,
+    DateTime? usernameChangedAt,
+    bool? defaultAllowDownload,
   }) {
     return UserProfile(
       id: id,
-      username: username,
+      username: username ?? this.username,
       displayName: displayName ?? this.displayName,
       bio: bio ?? this.bio,
       avatarUrl: avatarUrl ?? this.avatarUrl,
@@ -102,6 +121,8 @@ class UserProfile {
       isFollowing: isFollowing ?? this.isFollowing,
       followerCount: followerCount ?? this.followerCount,
       followingCount: followingCount ?? this.followingCount,
+      usernameChangedAt: usernameChangedAt ?? this.usernameChangedAt,
+      defaultAllowDownload: defaultAllowDownload ?? this.defaultAllowDownload,
     );
   }
 }

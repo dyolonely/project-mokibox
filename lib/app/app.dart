@@ -4,6 +4,8 @@ import 'package:go_router/go_router.dart';
 
 import '../features/auth/providers/auth_controller.dart';
 import '../features/feed/presentation/feed_page.dart';
+import '../features/feed/presentation/hashtag_page.dart';
+import '../features/feed/presentation/video_detail_page.dart';
 import '../features/marketplace/presentation/marketplace_page.dart';
 import '../features/notifications/presentation/notifications_page.dart';
 import '../features/profile/presentation/profile_page.dart';
@@ -18,6 +20,26 @@ final appRouterProvider = Provider<GoRouter>(
     initialLocation: '/',
     routes: [
       GoRoute(path: '/', builder: (context, state) => const HomeShell()),
+      GoRoute(
+        path: '/v/:id',
+        builder: (context, state) => VideoDetailPage(
+          videoId: state.pathParameters['id']!,
+          repository: ref.read(feedRepositoryProvider),
+          socialRepository: ref.read(socialRepositoryProvider),
+          userRepository: ref.read(userRepositoryProvider),
+          accessToken: ref.read(authControllerProvider).asData?.value?.accessToken,
+        ),
+      ),
+      GoRoute(
+        path: '/hashtags/:name',
+        builder: (context, state) => HashtagPage(
+          tagName: state.pathParameters['name']!,
+          repository: ref.read(feedRepositoryProvider),
+          socialRepository: ref.read(socialRepositoryProvider),
+          userRepository: ref.read(userRepositoryProvider),
+          accessToken: ref.read(authControllerProvider).asData?.value?.accessToken,
+        ),
+      ),
     ],
   ),
 );
@@ -196,6 +218,7 @@ class _CreatePage extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) => UploadPage(
     service: ref.watch(uploadServiceProvider),
+    feedRepository: ref.watch(feedRepositoryProvider),
     accessToken: ref.watch(authControllerProvider).asData?.value?.accessToken,
     onUploadSuccess: onUploadSuccess,
   );
@@ -217,6 +240,7 @@ class _MarketplaceTab extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) => MarketplacePage(
     repository: ref.watch(marketplaceRepositoryProvider),
+    userRepository: ref.watch(userRepositoryProvider),
     accessToken: ref.watch(authControllerProvider).asData?.value?.accessToken,
   );
 }
@@ -227,6 +251,9 @@ class _NotificationsPage extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) => NotificationsPage(
     repository: ref.watch(notificationRepositoryProvider),
+    feedRepository: ref.watch(feedRepositoryProvider),
+    socialRepository: ref.watch(socialRepositoryProvider),
+    userRepository: ref.watch(userRepositoryProvider),
     accessToken: ref.watch(authControllerProvider).asData?.value?.accessToken,
   );
 }
@@ -244,6 +271,7 @@ class _ProfilePage extends ConsumerWidget {
     return ProfilePage(
       repository: ref.watch(userRepositoryProvider),
       socialRepository: ref.watch(socialRepositoryProvider),
+      feedRepository: ref.watch(feedRepositoryProvider),
       accessToken: session.accessToken,
       onLogout: () => ref.read(authControllerProvider.notifier).signOut(),
       onDeleteAccount: () async {

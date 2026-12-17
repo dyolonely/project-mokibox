@@ -6,7 +6,9 @@ import '../../../core/media/hls_controller.dart';
 import '../../../core/network/api_error.dart';
 import '../data/feed_repository.dart';
 import '../models/video.dart';
+import 'hashtag_page.dart';
 import 'video_search_delegate.dart';
+import 'video_share_sheet.dart';
 import '../../dm/presentation/dm_badge_button.dart';
 import '../../profile/data/user_repository.dart';
 import '../../profile/presentation/profile_page.dart';
@@ -474,10 +476,39 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
         builder: (context) => ProfilePage(
           repository: widget.userRepository!,
           socialRepository: widget.socialRepository,
+          feedRepository: widget.repository,
           accessToken: widget.accessToken,
           userId: userId,
         ),
       ),
+    );
+  }
+
+  void _openHashtag(String tag) {
+    Navigator.of(context, rootNavigator: true).push(
+      MaterialPageRoute(
+        builder: (context) => HashtagPage(
+          tagName: tag,
+          repository: widget.repository,
+          socialRepository: widget.socialRepository,
+          userRepository: widget.userRepository,
+          accessToken: widget.accessToken,
+        ),
+      ),
+    );
+  }
+
+  void _openShare(int index) {
+    showVideoShareSheet(
+      context,
+      video: _videos[index],
+      repository: widget.repository,
+      accessToken: widget.accessToken,
+      onVideoUpdated: (updated) {
+        if (mounted) {
+          setState(() => _videos[index] = updated);
+        }
+      },
     );
   }
 
@@ -529,6 +560,8 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
         }
       case UserSearchSelection(:final user):
         _openProfile(user.id);
+      case HashtagSearchSelection(:final hashtag):
+        _openHashtag(hashtag.name);
     }
   }
 
@@ -621,10 +654,12 @@ class _FeedPageState extends State<FeedPage> with WidgetsBindingObserver {
               },
               onLike: () => _toggleLike(index),
               onComment: () => _openComments(index),
+              onShare: () => _openShare(index),
               onFollow: () => _toggleFollow(index),
               onOpenProfile: () => _openProfile(
                 _videos[index].user?.id ?? _videos[index].userId,
               ),
+              onTapHashtag: _openHashtag,
               isLiked: _videos[index].likedByMe,
               isFollowing: _followStates[_videos[index].user?.id] ?? false,
             ),
@@ -686,8 +721,10 @@ class _VideoPage extends StatelessWidget {
     required this.onRetry,
     required this.onLike,
     required this.onComment,
+    required this.onShare,
     required this.onFollow,
     required this.onOpenProfile,
+    required this.onTapHashtag,
     required this.isLiked,
     required this.isFollowing,
     this.error,
@@ -702,8 +739,10 @@ class _VideoPage extends StatelessWidget {
   final VoidCallback onRetry;
   final VoidCallback onLike;
   final VoidCallback onComment;
+  final VoidCallback onShare;
   final VoidCallback onFollow;
   final VoidCallback? onOpenProfile;
+  final ValueChanged<String> onTapHashtag;
   final bool isLiked;
   final bool isFollowing;
 
@@ -891,6 +930,28 @@ class _VideoPage extends StatelessWidget {
                     ),
                   ),
                 ],
+                if (video.hashtags.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      for (final tag in video.hashtags)
+                        GestureDetector(
+                          onTap: () => onTapHashtag(tag),
+                          child: Text(
+                            '#$tag',
+                            style: const TextStyle(
+                              color: Color(0xFFC6F432),
+                              fontWeight: FontWeight.w700,
+                              fontSize: 13,
+                              shadows: [Shadow(blurRadius: 6, color: Colors.black87)],
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
               ],
             ),
           ),
@@ -962,6 +1023,12 @@ class _VideoPage extends StatelessWidget {
                   label: '${video.commentsCount}',
                   tooltip: 'Komentar',
                   onPressed: onComment,
+                ),
+                _RailButton(
+                  icon: Icons.share_rounded,
+                  label: 'Bagikan',
+                  tooltip: 'Bagikan & Unduh',
+                  onPressed: onShare,
                 ),
                 _RailButton(
                   icon: effectiveError != null || controller == null
