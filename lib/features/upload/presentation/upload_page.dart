@@ -26,15 +26,22 @@ class _UploadPageState extends State<UploadPage> {
   final _picker = ImagePicker();
   XFile? _file;
   CancelToken? _cancelToken;
-  String _stage = 'Pilih video untuk mulai';
+  String _stage = 'Rekam atau pilih video untuk mulai';
   String? _videoStatus;
   String? _error;
   double? _progress;
   bool _uploading = false;
 
-  Future<void> _pickVideo() async {
+  // Backend menolak (FAILED saat transcode) video > 180 detik, tapi tidak
+  // mengecek di depan. Batasi di sisi klien.
+  static const _maxDuration = Duration(seconds: 180);
+
+  Future<void> _pickVideo(ImageSource source) async {
     try {
-      final file = await _picker.pickVideo(source: ImageSource.gallery);
+      final file = await _picker.pickVideo(
+        source: source,
+        maxDuration: _maxDuration,
+      );
       if (file == null || !mounted) return;
       setState(() {
         _file = file;
@@ -42,8 +49,37 @@ class _UploadPageState extends State<UploadPage> {
         _stage = 'Video siap diunggah';
       });
     } catch (_) {
-      if (mounted) setState(() => _error = 'Video tidak dapat dipilih.');
+      if (mounted) {
+        setState(() => _error = source == ImageSource.camera
+            ? 'Kamera tidak dapat dibuka. Pastikan izin kamera diberikan.'
+            : 'Video tidak dapat dipilih.');
+      }
     }
+  }
+
+  Future<void> _chooseSource() async {
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.videocam),
+              title: const Text('Rekam video'),
+              subtitle: const Text('Maksimal 3 menit'),
+              onTap: () => Navigator.pop(context, ImageSource.camera),
+            ),
+            ListTile(
+              leading: const Icon(Icons.video_library),
+              title: const Text('Pilih dari galeri'),
+              onTap: () => Navigator.pop(context, ImageSource.gallery),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (source != null) await _pickVideo(source);
   }
 
   Future<void> _startUpload() async {
@@ -158,7 +194,7 @@ class _UploadPageState extends State<UploadPage> {
       _titleController.clear();
       _descriptionController.clear();
       _progress = null;
-      _stage = 'Pilih video untuk mulai';
+      _stage = 'Rekam atau pilih video untuk mulai';
       _videoStatus = null;
       _uploading = false;
       _cancelToken = null;
@@ -234,9 +270,9 @@ class _UploadPageState extends State<UploadPage> {
           ),
           const SizedBox(height: 24),
           OutlinedButton.icon(
-            onPressed: _uploading ? null : _pickVideo,
+            onPressed: _uploading ? null : _chooseSource,
             icon: const Text('🎬', style: TextStyle(fontSize: 18)),
-            label: Text(_file == null ? 'Pilih Video dari Galeri 🌴' : _file!.name),
+            label: Text(_file == null ? 'Rekam / Pilih Video 🌴' : _file!.name),
           ),
           const SizedBox(height: 16),
           TextField(

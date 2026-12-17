@@ -37,6 +37,10 @@
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>MokiBox memakai kamera untuk merekam video dan siaran langsung.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>MokiBox memakai mikrofon untuk merekam suara video dan siaran langsung.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>MokiBox membutuhkan akses untuk memilih video yang ingin kamu unggah.</string>
 	<key>UIApplicationSceneManifest</key>
