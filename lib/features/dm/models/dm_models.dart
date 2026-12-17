@@ -291,8 +291,8 @@ class DmConversation {
     final name = peerDisplayName?.trim();
     if (name != null && name.isNotEmpty) return name;
     if (peerUsername.trim().isNotEmpty) return '@$peerUsername';
-    if (peerMxid != null && peerMxid!.isNotEmpty) return peerMxid!;
-    return 'Pengguna Moki';
+    // Matrix ID memakai sub Zitadel (angka), tidak berguna untuk ditampilkan.
+    return 'Pengguna tidak dikenal';
   }
 
   bool matchesPeer(String identifier) {
@@ -343,4 +343,70 @@ class DmConversation {
   final bool isBlockedByMe;
   final String? listingId;
   final String? listingTitle;
+}
+
+/// Undangan DM masuk yang belum diterima/ditolak. Disimpan lokal karena sync
+/// inkremental Matrix tidak mengirim ulang undangan yang sama.
+class DmInvite {
+  const DmInvite({
+    required this.roomId,
+    required this.inviterMxid,
+    required this.receivedAt,
+    this.inviterDisplayName,
+    this.peerUserId,
+    this.peerUsername = '',
+    this.peerAvatarUrl,
+  });
+
+  factory DmInvite.fromJson(Map<String, dynamic> json) => DmInvite(
+    roomId: json['room_id']?.toString() ?? '',
+    inviterMxid: json['inviter_mxid']?.toString() ?? '',
+    receivedAt:
+        DateTime.tryParse(json['received_at']?.toString() ?? '') ??
+        DateTime.fromMillisecondsSinceEpoch(0),
+    inviterDisplayName: json['inviter_display_name']?.toString(),
+    peerUserId: json['peer_user_id']?.toString(),
+    peerUsername: json['peer_username']?.toString() ?? '',
+    peerAvatarUrl: json['peer_avatar_url']?.toString(),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'room_id': roomId,
+    'inviter_mxid': inviterMxid,
+    'received_at': receivedAt.toIso8601String(),
+    if (inviterDisplayName != null) 'inviter_display_name': inviterDisplayName,
+    if (peerUserId != null) 'peer_user_id': peerUserId,
+    'peer_username': peerUsername,
+    if (peerAvatarUrl != null) 'peer_avatar_url': peerAvatarUrl,
+  };
+
+  DmInvite copyWith({
+    String? inviterDisplayName,
+    String? peerUserId,
+    String? peerUsername,
+    String? peerAvatarUrl,
+  }) => DmInvite(
+    roomId: roomId,
+    inviterMxid: inviterMxid,
+    receivedAt: receivedAt,
+    inviterDisplayName: inviterDisplayName ?? this.inviterDisplayName,
+    peerUserId: peerUserId ?? this.peerUserId,
+    peerUsername: peerUsername ?? this.peerUsername,
+    peerAvatarUrl: peerAvatarUrl ?? this.peerAvatarUrl,
+  );
+
+  String get displayLabel {
+    final name = inviterDisplayName?.trim();
+    if (name != null && name.isNotEmpty) return name;
+    if (peerUsername.trim().isNotEmpty) return '@$peerUsername';
+    return 'Pengguna tidak dikenal';
+  }
+
+  final String roomId;
+  final String inviterMxid;
+  final DateTime receivedAt;
+  final String? inviterDisplayName;
+  final String? peerUserId;
+  final String peerUsername;
+  final String? peerAvatarUrl;
 }

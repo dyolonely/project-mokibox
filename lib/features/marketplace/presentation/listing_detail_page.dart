@@ -91,6 +91,7 @@ class _ListingDetailPageState extends State<ListingDetailPage> {
       await Navigator.of(context).push(
         MaterialPageRoute(
           builder: (_) => DmChatPage(
+            startChat: true,
             peerUserId: _listing.sellerId,
             peerHint: UserSummary(
               id: _listing.sellerId,

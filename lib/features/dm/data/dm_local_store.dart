@@ -14,12 +14,14 @@ class DmPersistedState {
     this.ignoredMxids = const {},
     this.conversations = const {},
     this.messages = const {},
+    this.invites = const {},
   });
 
   factory DmPersistedState.fromJson(Map<String, dynamic> json) {
     final rawDirect = json['direct_rooms'] as Map<String, dynamic>? ?? const {};
     final rawConvs = json['conversations'] as Map<String, dynamic>? ?? const {};
     final rawMsgs = json['messages'] as Map<String, dynamic>? ?? const {};
+    final rawInvites = json['invites'] as Map<String, dynamic>? ?? const {};
 
     return DmPersistedState(
       nextBatch: json['next_batch']?.toString(),
@@ -49,6 +51,11 @@ class DmPersistedState {
               .map(DmMessage.fromJson)
               .toList(),
       },
+      invites: {
+        for (final entry in rawInvites.entries)
+          if (entry.value is Map<String, dynamic>)
+            entry.key: DmInvite.fromJson(entry.value as Map<String, dynamic>),
+      },
     );
   }
 
@@ -64,6 +71,7 @@ class DmPersistedState {
       for (final e in messages.entries)
         e.key: e.value.map((m) => m.toJson()).toList(),
     },
+    'invites': {for (final e in invites.entries) e.key: e.value.toJson()},
   };
 
   DmPersistedState copyWith({
@@ -74,6 +82,7 @@ class DmPersistedState {
     Set<String>? ignoredMxids,
     Map<String, DmConversation>? conversations,
     Map<String, List<DmMessage>>? messages,
+    Map<String, DmInvite>? invites,
   }) => DmPersistedState(
     nextBatch: clearNextBatch ? null : (nextBatch ?? this.nextBatch),
     seenEventIds: seenEventIds ?? this.seenEventIds,
@@ -81,6 +90,7 @@ class DmPersistedState {
     ignoredMxids: ignoredMxids ?? this.ignoredMxids,
     conversations: conversations ?? this.conversations,
     messages: messages ?? this.messages,
+    invites: invites ?? this.invites,
   );
 
   final String? nextBatch;
@@ -89,6 +99,7 @@ class DmPersistedState {
   final Set<String> ignoredMxids;
   final Map<String, DmConversation> conversations;
   final Map<String, List<DmMessage>> messages;
+  final Map<String, DmInvite> invites;
 }
 
 abstract interface class DmLocalStore {

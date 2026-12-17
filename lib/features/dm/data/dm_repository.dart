@@ -33,12 +33,6 @@ class MatrixRepository {
   String get homeserverUrl => _homeserverUrl;
   String get serverName => _serverName;
 
-  String mxidForUsername(String username) {
-    final clean = username.trim().replaceFirst(RegExp(r'^@+'), '').toLowerCase();
-    if (clean.contains(':')) return '@$clean';
-    return '@$clean:$_serverName';
-  }
-
   static String localpartFromMxid(String mxid) {
     final trimmed = mxid.trim();
     if (!trimmed.startsWith('@')) return trimmed;
@@ -212,22 +206,6 @@ class MatrixRepository {
     }
   }
 
-  Future<void> setDirectRoomsAccountData({
-    required String accessToken,
-    required String myMxid,
-    required Map<String, List<String>> directMap,
-  }) async {
-    try {
-      await dio.put<void>(
-        '/_matrix/client/v3/user/${Uri.encodeComponent(myMxid)}/account_data/m.direct',
-        data: directMap,
-        options: _authOptions(accessToken),
-      );
-    } on DioException catch (e) {
-      throw _mapDioError(e);
-    }
-  }
-
   Future<void> setIgnoredUsers({
     required String accessToken,
     required String myMxid,
@@ -248,34 +226,6 @@ class MatrixRepository {
     }
   }
 
-  Future<String> createDirectRoom({
-    required String accessToken,
-    required String peerMxid,
-  }) async {
-    try {
-      final res = await dio.post<Map<String, dynamic>>(
-        '/_matrix/client/v3/createRoom',
-        data: {
-          'is_direct': true,
-          'preset': 'trusted_private_chat',
-          'invite': [peerMxid],
-        },
-        options: _authOptions(accessToken),
-      );
-      final roomId = res.data?['room_id']?.toString() ?? '';
-      if (roomId.isEmpty) {
-        throw const MatrixApiError(
-          statusCode: 500,
-          errcode: 'M_INVALID_RESPONSE',
-          message: 'Server Matrix tidak mengembalikan room_id.',
-        );
-      }
-      return roomId;
-    } on DioException catch (e) {
-      throw _mapDioError(e);
-    }
-  }
-
   Future<void> joinRoom({
     required String accessToken,
     required String roomId,
@@ -283,6 +233,22 @@ class MatrixRepository {
     try {
       await dio.post<Map<String, dynamic>>(
         '/_matrix/client/v3/join/${Uri.encodeComponent(roomId)}',
+        data: const <String, dynamic>{},
+        options: _authOptions(accessToken),
+      );
+    } on DioException catch (e) {
+      throw _mapDioError(e);
+    }
+  }
+
+  /// Menolak undangan (atau keluar dari room).
+  Future<void> leaveRoom({
+    required String accessToken,
+    required String roomId,
+  }) async {
+    try {
+      await dio.post<Map<String, dynamic>>(
+        '/_matrix/client/v3/rooms/${Uri.encodeComponent(roomId)}/leave',
         data: const <String, dynamic>{},
         options: _authOptions(accessToken),
       );

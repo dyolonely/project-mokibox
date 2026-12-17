@@ -17,7 +17,7 @@ class DmBadgeButton extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final unread = ref.watch(
-      dmControllerProvider.select((state) => state.totalUnreadCount),
+      dmControllerProvider.select((state) => state.badgeCount),
     );
     final isAuthenticated = ref.watch(
       dmControllerProvider.select((state) => state.isAuthenticated),
