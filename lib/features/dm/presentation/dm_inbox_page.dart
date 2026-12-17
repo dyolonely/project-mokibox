@@ -56,6 +56,33 @@ class _DmInboxPageState extends ConsumerState<DmInboxPage> {
     );
   }
 
+  Future<void> _acceptInvite(DmInvite invite) async {
+    try {
+      await ref.read(dmControllerProvider.notifier).acceptInvite(invite.roomId);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(_inviteError(e, 'Gagal menerima undangan'))),
+        );
+      }
+    }
+  }
+
+  Future<void> _declineInvite(DmInvite invite) async {
+    try {
+      await ref.read(dmControllerProvider.notifier).declineInvite(invite.roomId);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(_inviteError(e, 'Gagal menolak undangan'))),
+        );
+      }
+    }
+  }
+
+  String _inviteError(Object e, String prefix) =>
+      e is StateError ? e.message : '$prefix. Periksa koneksi lalu coba lagi.';
+
   Future<void> _openNewChatSheet() async {
     final token = ref.read(authControllerProvider).asData?.value?.accessToken;
     if (token == null || token.isEmpty) return;
@@ -79,16 +106,14 @@ class _DmInboxPageState extends ConsumerState<DmInboxPage> {
       return;
     }
 
-    await ref
-        .read(dmControllerProvider.notifier)
-        .openOrCreateConversation(peer: selected);
-    if (!mounted) return;
-
+    // DmChatPage memanggil POST /api/chat/dm sendiri (startChat) dan
+    // menampilkan error-nya; jangan dipanggil dua kali di sini.
     await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => DmChatPage(
           peerUserId: selected.id,
           peerHint: selected,
+          startChat: true,
         ),
       ),
     );
@@ -369,6 +394,12 @@ class _DmInboxPageState extends ConsumerState<DmInboxPage> {
                         ],
                       ),
                     ),
+                  if (dm.invites.isNotEmpty)
+                    _InviteSection(
+                      invites: dm.invites,
+                      onAccept: _acceptInvite,
+                      onDecline: _declineInvite,
+                    ),
                   if (dm.conversations.isNotEmpty)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
@@ -458,6 +489,92 @@ class _DmInboxPageState extends ConsumerState<DmInboxPage> {
                 ],
               ),
             ),
+    );
+  }
+}
+
+/// Permintaan chat masuk: peer hanya berstatus `invite` sampai menerima.
+class _InviteSection extends StatelessWidget {
+  const _InviteSection({
+    required this.invites,
+    required this.onAccept,
+    required this.onDecline,
+  });
+
+  final List<DmInvite> invites;
+  final Future<void> Function(DmInvite) onAccept;
+  final Future<void> Function(DmInvite) onDecline;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+      decoration: BoxDecoration(
+        color: const Color(0xFF151A12),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: const Color(0xFFC6F432).withValues(alpha: 0.35),
+        ),
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxHeight: 260),
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 6, 14, 2),
+              child: Text(
+                'Permintaan chat (${invites.length})',
+                style: const TextStyle(
+                  fontWeight: FontWeight.w800,
+                  fontSize: 13,
+                  color: Color(0xFFC6F432),
+                ),
+              ),
+            ),
+            for (final invite in invites)
+              ListTile(
+                dense: true,
+                leading: MokiAvatar(
+                  avatarUrl: invite.peerAvatarUrl,
+                  radius: 20,
+                  fallbackText: invite.displayLabel,
+                ),
+                title: Text(
+                  invite.displayLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+                subtitle: const Text(
+                  'Ingin mengirim pesan kepadamu',
+                  style: TextStyle(fontSize: 12, color: Colors.white60),
+                ),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      tooltip: 'Tolak',
+                      onPressed: () => onDecline(invite),
+                      icon: const Icon(Icons.close, color: Colors.redAccent),
+                    ),
+                    IconButton.filled(
+                      tooltip: 'Terima',
+                      onPressed: () => onAccept(invite),
+                      style: IconButton.styleFrom(
+                        backgroundColor: const Color(0xFFC6F432),
+                        foregroundColor: Colors.black,
+                      ),
+                      icon: const Icon(Icons.check),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }

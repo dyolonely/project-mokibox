@@ -7,6 +7,7 @@ import '../../../app/providers.dart';
 import '../../../core/network/api_error.dart';
 import '../../auth/providers/auth_controller.dart';
 import '../../feed/models/video.dart';
+import '../data/chat_api_repository.dart';
 import '../data/dm_local_store.dart';
 import '../data/dm_repository.dart';
 import '../data/matrix_auth_service.dart';
@@ -41,6 +42,7 @@ class DmState {
     this.homeserverUrl,
     this.activeConversationUserId,
     this.conversations = const [],
+    this.invites = const [],
     this.messagesByUser = const {},
     this.errorMessage,
   });
@@ -49,6 +51,9 @@ class DmState {
 
   int get totalUnreadCount =>
       conversations.fold(0, (sum, conv) => sum + conv.unreadCount);
+
+  /// Angka di badge ikon DM: pesan belum dibaca + permintaan chat masuk.
+  int get badgeCount => totalUnreadCount + invites.length;
 
   DmConversation? conversationFor(String peerIdentifier) {
     for (final conv in conversations) {
@@ -82,6 +87,7 @@ class DmState {
     String? activeConversationUserId,
     bool clearActiveConversation = false,
     List<DmConversation>? conversations,
+    List<DmInvite>? invites,
     Map<String, List<DmMessage>>? messagesByUser,
     String? errorMessage,
     bool clearError = false,
@@ -99,6 +105,7 @@ class DmState {
         ? null
         : (activeConversationUserId ?? this.activeConversationUserId),
     conversations: conversations ?? this.conversations,
+    invites: invites ?? this.invites,
     messagesByUser: messagesByUser ?? this.messagesByUser,
     errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
   );
@@ -114,6 +121,7 @@ class DmState {
   final String? homeserverUrl;
   final String? activeConversationUserId;
   final List<DmConversation> conversations;
+  final List<DmInvite> invites;
   final Map<String, List<DmMessage>> messagesByUser;
   final String? errorMessage;
 }
@@ -124,6 +132,7 @@ class DmController extends Notifier<DmState> {
 
   MatrixRepository get _repo => ref.read(dmRepositoryProvider);
   MatrixAuthService get _matrixAuth => ref.read(matrixAuthServiceProvider);
+  ChatApiRepository get _chat => ref.read(chatApiRepositoryProvider);
   DmLocalStore get _store => ref.read(dmLocalStoreProvider);
 
   Future<void> _queue = Future<void>.value();
@@ -131,7 +140,13 @@ class DmController extends Notifier<DmState> {
   String? _myUserId;
   MatrixSession? _session;
   DmPersistedState _persisted = const DmPersistedState();
-  final Set<String> _enrichedMxids = {};
+  // Cache hasil POST /api/chat/resolve (kunci: Matrix ID huruf kecil). Nilai
+  // null = server tidak mengenal ID itu (dilewati), jangan ditanyakan lagi.
+  final Map<String, ChatPeer?> _resolvedPeers = {};
+  bool _resolving = false;
+  DateTime? _resolveBackoffUntil;
+  // Undangan yang baru diterima; riwayatnya diambil pada sync berikutnya.
+  final List<DmInvite> _acceptedInvites = [];
   bool _disposed = false;
   bool _scheduledInit = false;
 
@@ -171,7 +186,10 @@ class DmController extends Notifier<DmState> {
     _myUserId = null;
     _session = null;
     _persisted = const DmPersistedState();
-    _enrichedMxids.clear();
+    _resolvedPeers.clear();
+    _resolving = false;
+    _resolveBackoffUntil = null;
+    _acceptedInvites.clear();
     _scheduledInit = false;
   }
 
@@ -456,36 +474,27 @@ class DmController extends Notifier<DmState> {
         ignoredMxids = Set<String>.from(sync.ignoredUsers!);
       }
 
-      var directDirty = false;
-
-      // Auto-join invited rooms (DM invites).
+      // Undangan DM tidak lagi di-join otomatis: simpan dan tampilkan sebagai
+      // permintaan chat. Pengguna memilih terima atau tolak.
+      final invites = Map<String, DmInvite>.from(_persisted.invites);
       for (final invite in sync.invitedRooms.values) {
-        try {
-          await _repo.joinRoom(
-            accessToken: session.accessToken,
+        invites.putIfAbsent(
+          invite.roomId,
+          () => DmInvite(
             roomId: invite.roomId,
-          );
-          final list = List<String>.from(
-            directRooms[invite.inviterMxid] ?? const <String>[],
-          );
-          if (!list.contains(invite.roomId)) {
-            list.insert(0, invite.roomId);
-            directRooms[invite.inviterMxid] = list;
-            directDirty = true;
-          }
-        } catch (_) {
-          // Best-effort join; will retry on next sync if still invited.
-        }
+            inviterMxid: invite.inviterMxid,
+            inviterDisplayName: invite.inviterDisplayName,
+            receivedAt: DateTime.now(),
+          ),
+        );
       }
-
-      if (directDirty) {
-        try {
-          await _repo.setDirectRoomsAccountData(
-            accessToken: session.accessToken,
-            myMxid: session.userId,
-            directMap: directRooms,
-          );
-        } catch (_) {}
+      // Undangan yang sudah tidak berlaku (ditarik, ditolak, atau diterima
+      // dari perangkat lain).
+      for (final roomId in sync.leftRoomIds) {
+        invites.remove(roomId);
+      }
+      for (final roomId in sync.joinedRooms.keys) {
+        invites.remove(roomId);
       }
 
       final convMap = Map<String, DmConversation>.from(_persisted.conversations);
@@ -505,26 +514,38 @@ class DmController extends Notifier<DmState> {
       final joinedRoomUpdates = Map<String, MatrixJoinedRoom>.from(
         sync.joinedRooms,
       );
-      // If we just joined an invite that wasn't in the same sync response, fetch its recent messages.
-      for (final invite in sync.invitedRooms.values) {
-        if (joinedRoomUpdates.containsKey(invite.roomId)) continue;
+      // Undangan yang baru diterima: selalu ambil riwayat. Sync setelah join
+      // sering sudah memuat room-nya tanpa pesan yang dikirim sebelum join.
+      // Pesan ganda disaring lewat `seen` di bawah.
+      final accepted = List<DmInvite>.from(_acceptedInvites);
+      _acceptedInvites.clear();
+      for (final invite in accepted) {
+        final List<MatrixTimelineEvent> history;
         try {
-          final history = await _repo.getRoomMessages(
+          history = await _repo.getRoomMessages(
             accessToken: session.accessToken,
             roomId: invite.roomId,
           );
-          joinedRoomUpdates[invite.roomId] = MatrixJoinedRoom(
-            roomId: invite.roomId,
-            members: {
-              invite.inviterMxid: MatrixMemberProfile(
-                mxid: invite.inviterMxid,
-                membership: 'join',
-                displayName: invite.inviterDisplayName,
-              ),
-            },
-            timeline: history.reversed.toList(),
-          );
-        } catch (_) {}
+        } catch (_) {
+          _acceptedInvites.add(invite); // coba lagi pada sync berikutnya
+          continue;
+        }
+        final synced = joinedRoomUpdates[invite.roomId];
+        joinedRoomUpdates[invite.roomId] = MatrixJoinedRoom(
+          roomId: invite.roomId,
+          members: {
+            invite.inviterMxid: MatrixMemberProfile(
+              mxid: invite.inviterMxid,
+              membership: 'join',
+              displayName: invite.inviterDisplayName,
+            ),
+            ...?synced?.members,
+          },
+          timeline: [...history.reversed, ...?synced?.timeline],
+          prevBatch: synced?.prevBatch,
+          limited: synced?.limited ?? false,
+          unreadCount: synced?.unreadCount ?? 0,
+        );
       }
 
       for (final room in joinedRoomUpdates.values) {
@@ -545,7 +566,9 @@ class DmController extends Notifier<DmState> {
         }
 
         final peerProfile = room.members[peerMxid];
-        final peerUsername = MatrixRepository.localpartFromMxid(peerMxid);
+        // Localpart = sub Zitadel (bukan username). Hanya dipakai untuk mencocokkan
+        // data lama; nama tampil berasal dari /api/chat/resolve.
+        final peerLocalpart = MatrixRepository.localpartFromMxid(peerMxid);
 
         // Migrate any pre-existing conversation keyed by UUID/username onto peerMxid.
         var existingConv = convMap[peerMxid];
@@ -553,7 +576,7 @@ class DmController extends Notifier<DmState> {
           String? oldKey;
           for (final entry in convMap.entries) {
             if (entry.value.matchesPeer(peerMxid) ||
-                entry.value.matchesPeer(peerUsername)) {
+                entry.value.matchesPeer(peerLocalpart)) {
               oldKey = entry.key;
               existingConv = entry.value;
               break;
@@ -696,7 +719,7 @@ class DmController extends Notifier<DmState> {
             activeId != null &&
             ((existingConv?.matchesPeer(activeId) ?? false) ||
                 activeId == peerMxid ||
-                activeId == peerUsername);
+                activeId == peerLocalpart);
 
         if (isActive && latestIncomingEventId != null) {
           unawaited(
@@ -724,9 +747,7 @@ class DmController extends Notifier<DmState> {
               : peerMxid,
           peerMxid: peerMxid,
           roomId: room.roomId,
-          peerUsername: (existingConv?.peerUsername.isNotEmpty ?? false)
-              ? existingConv!.peerUsername
-              : peerUsername,
+          peerUsername: existingConv?.peerUsername ?? '',
           peerDisplayName:
               existingConv?.peerDisplayName ?? peerProfile?.displayName,
           peerAvatarUrl: resolvedAvatar,
@@ -763,21 +784,15 @@ class DmController extends Notifier<DmState> {
         ignoredMxids: ignoredMxids,
         conversations: convMap,
         messages: messagesMap,
+        invites: invites,
       );
       await _store.saveState(userId, _persisted);
       _syncStateFromPersisted(isPolling: false);
 
-      // Best-effort profile enrichment for conversations discovered via Matrix sync.
-      for (final conv in convMap.values) {
-        final mxid = conv.peerMxid;
-        if (mxid != null &&
-            conv.peerUserId == mxid &&
-            conv.peerUsername.isNotEmpty &&
-            !_enrichedMxids.contains(mxid)) {
-          _enrichedMxids.add(mxid);
-          unawaited(_enrichPeerFromMokiBox(token, mxid, conv.peerUsername));
-        }
-      }
+      // Nama dan avatar lawan bicara: satu request per batch, bukan per pesan.
+      // Percakapan baru bisa milik peer yang profilnya sudah ada di cache.
+      await _applyResolvedPeers();
+      _scheduleResolvePeers(token);
     } on MatrixApiError catch (e) {
       if (e.isUnauthorized) {
         await _store.clearMatrixSession(userId);
@@ -828,52 +843,263 @@ class DmController extends Notifier<DmState> {
     return null;
   }
 
-  Future<void> _enrichPeerFromMokiBox(
-    String token,
-    String peerMxid,
-    String username,
-  ) async {
-    try {
-      final res = await ref
-          .read(feedRepositoryProvider)
-          .search(accessToken: token, query: username);
-      UserSummary? match;
-      for (final u in res.users) {
-        if (u.username.toLowerCase() == username.toLowerCase()) {
-          match = u;
-          break;
-        }
-      }
-      if (match == null || _disposed) return;
+  /// Kumpulkan Matrix ID yang belum dikenal (percakapan + undangan) lalu
+  /// tanyakan sekaligus ke `POST /api/chat/resolve`.
+  void _scheduleResolvePeers(String token) {
+    if (_disposed || _resolving) return;
+    final backoff = _resolveBackoffUntil;
+    if (backoff != null && DateTime.now().isBefore(backoff)) return;
 
-      await _synchronized(() async {
-        final userId = _myUserId;
-        final existing = _persisted.conversations[peerMxid];
-        if (userId == null || existing == null) return;
-        final updated = existing.copyWith(
-          peerUserId: match!.id,
-          peerUsername: match.username,
-          peerDisplayName: match.displayName ?? existing.peerDisplayName,
-          peerAvatarUrl: match.avatarUrl ?? existing.peerAvatarUrl,
-        );
-        final convMap = Map<String, DmConversation>.from(
-          _persisted.conversations,
-        );
-        convMap[peerMxid] = updated;
-        _persisted = _persisted.copyWith(conversations: convMap);
-        await _store.saveState(userId, _persisted);
-        _syncStateFromPersisted();
-      });
+    final wanted = <String>{
+      for (final conv in _persisted.conversations.values)
+        if (conv.peerMxid != null && conv.peerMxid!.isNotEmpty) conv.peerMxid!,
+      for (final invite in _persisted.invites.values) invite.inviterMxid,
+    }.where((mxid) => !_resolvedPeers.containsKey(mxid.toLowerCase())).toList();
+    if (wanted.isEmpty) return;
+
+    _resolving = true;
+    unawaited(_resolvePeers(token, wanted));
+  }
+
+  Future<void> _resolvePeers(String token, List<String> mxids) async {
+    try {
+      final found = await _chat.resolve(mxids, accessToken: token);
+      if (_disposed) return;
+      for (final mxid in mxids) {
+        // null = tidak dikenal; jangan tanyakan lagi pada sesi ini.
+        _resolvedPeers[mxid.toLowerCase()] = found[mxid.toLowerCase()];
+      }
+      _resolveBackoffUntil = null;
+      await _synchronized(_applyResolvedPeers);
+    } on ChatDmException catch (e) {
+      // Jangan simpan ke cache: coba lagi nanti. Hormati Retry-After bila ada.
+      _resolveBackoffUntil = DateTime.now().add(
+        Duration(seconds: e.retryAfter ?? 30),
+      );
     } catch (_) {
-      // Optional enrichment only.
+      _resolveBackoffUntil = DateTime.now().add(const Duration(seconds: 30));
+    } finally {
+      _resolving = false;
     }
   }
 
-  Future<void> openOrCreateConversation({
+  Future<void> _applyResolvedPeers() async {
+    final userId = _myUserId;
+    if (_disposed || userId == null) return;
+
+    var changed = false;
+    final convMap = Map<String, DmConversation>.from(_persisted.conversations);
+    final messagesMap = Map<String, List<DmMessage>>.from(_persisted.messages);
+
+    for (final entry in convMap.entries.toList()) {
+      final mxid = entry.value.peerMxid;
+      final peer = mxid == null ? null : _resolvedPeers[mxid.toLowerCase()];
+      if (peer == null || peer.userId.isEmpty) continue;
+      final conv = entry.value;
+      final updated = conv.copyWith(
+        peerUserId: peer.userId,
+        peerUsername: peer.username.isNotEmpty ? peer.username : null,
+        peerDisplayName: peer.displayName,
+        peerAvatarUrl: peer.avatarUrl,
+      );
+      if (updated.peerUserId != conv.peerUserId ||
+          updated.peerUsername != conv.peerUsername ||
+          updated.peerDisplayName != conv.peerDisplayName ||
+          updated.peerAvatarUrl != conv.peerAvatarUrl) {
+        convMap[entry.key] = updated;
+        changed = true;
+      }
+    }
+
+    // Percakapan lama (dibuat sebelum Matrix ID berbasis sub) untuk orang yang
+    // sama: gabungkan ke percakapan baru agar tidak dobel.
+    for (final entry in convMap.entries.toList()) {
+      final mxid = entry.value.peerMxid;
+      final peer = mxid == null ? null : _resolvedPeers[mxid.toLowerCase()];
+      if (peer == null || peer.userId.isEmpty) continue;
+      for (final other in convMap.entries.toList()) {
+        if (other.key == entry.key || !convMap.containsKey(entry.key)) continue;
+        if (!convMap.containsKey(other.key)) continue;
+        if (other.value.peerUserId != peer.userId) continue;
+        final keepRoom = (entry.value.roomId ?? '').isNotEmpty;
+        final dropKey = keepRoom ? other.key : entry.key;
+        final keepKey = keepRoom ? entry.key : other.key;
+        convMap.remove(dropKey);
+        final dropped = messagesMap.remove(dropKey);
+        if (dropped != null) {
+          messagesMap[keepKey] = _mergeMessages(messagesMap[keepKey], dropped);
+        }
+        changed = true;
+      }
+    }
+
+    final invites = Map<String, DmInvite>.from(_persisted.invites);
+    for (final entry in invites.entries.toList()) {
+      final peer = _resolvedPeers[entry.value.inviterMxid.toLowerCase()];
+      if (peer == null) continue;
+      final updated = entry.value.copyWith(
+        inviterDisplayName: peer.displayName,
+        peerUserId: peer.userId,
+        peerUsername: peer.username,
+        peerAvatarUrl: peer.avatarUrl,
+      );
+      if (updated.inviterDisplayName != entry.value.inviterDisplayName ||
+          updated.peerUserId != entry.value.peerUserId ||
+          updated.peerUsername != entry.value.peerUsername ||
+          updated.peerAvatarUrl != entry.value.peerAvatarUrl) {
+        invites[entry.key] = updated;
+        changed = true;
+      }
+    }
+
+    if (!changed) return;
+    _persisted = _persisted.copyWith(
+      conversations: convMap,
+      messages: messagesMap,
+      invites: invites,
+    );
+    await _store.saveState(userId, _persisted);
+    _syncStateFromPersisted();
+  }
+
+  List<DmMessage> _mergeMessages(List<DmMessage>? a, List<DmMessage> b) {
+    final byId = <String, DmMessage>{
+      for (final m in a ?? const <DmMessage>[]) m.id: m,
+    };
+    for (final m in b) {
+      byId.putIfAbsent(m.id, () => m);
+    }
+    return byId.values.toList()..sort((x, y) => x.sentAt.compareTo(y.sentAt));
+  }
+
+  /// Simpan hasil `POST /api/chat/dm` sebagai percakapan lokal. Harus dipanggil
+  /// di dalam [_synchronized]. Room berasal dari server, jadi tidak ada
+  /// createRoom atau penulisan m.direct di klien (backend sudah mengisinya).
+  Future<DmConversation> _registerDmResult(
+    ChatDmResult result, {
+    String? listingId,
+    String? listingTitle,
+  }) async {
+    final userId = _myUserId!;
+    final peer = result.peer;
+    final mxid = peer.matrixUserId;
+    _resolvedPeers[mxid.toLowerCase()] = peer;
+
+    final convMap = Map<String, DmConversation>.from(_persisted.conversations);
+    final messagesMap = Map<String, List<DmMessage>>.from(_persisted.messages);
+
+    // Percakapan yang sama mungkin tersimpan dengan kunci lain (UUID, atau
+    // Matrix ID lama yang salah). Pindahkan ke kunci Matrix ID dari server.
+    DmConversation? existing = convMap[mxid];
+    for (final entry in convMap.entries.toList()) {
+      if (entry.key == mxid) continue;
+      final conv = entry.value;
+      if (conv.peerUserId != peer.userId && conv.peerMxid != mxid) continue;
+      existing ??= conv;
+      convMap.remove(entry.key);
+      final moved = messagesMap.remove(entry.key);
+      if (moved != null) {
+        messagesMap[mxid] = _mergeMessages(messagesMap[mxid], moved);
+      }
+    }
+
+    final directRooms = Map<String, List<String>>.from(_persisted.directRooms);
+    final rooms = List<String>.from(directRooms[mxid] ?? const <String>[])
+      ..remove(result.roomId)
+      ..insert(0, result.roomId);
+    directRooms[mxid] = rooms;
+
+    final conv =
+        (existing ??
+                DmConversation(
+                  peerUserId: peer.userId,
+                  peerUsername: peer.username,
+                  lastMessageAt: DateTime.now(),
+                ))
+            .copyWith(
+              peerUserId: peer.userId,
+              peerMxid: mxid,
+              roomId: result.roomId,
+              peerUsername: peer.username.isNotEmpty ? peer.username : null,
+              peerDisplayName: peer.displayName,
+              peerAvatarUrl: peer.avatarUrl,
+              unreadCount: 0,
+              listingId: listingId,
+              listingTitle: listingTitle,
+            );
+    convMap[mxid] = conv;
+
+    _persisted = _persisted.copyWith(
+      conversations: convMap,
+      messages: messagesMap,
+      directRooms: directRooms,
+    );
+    await _store.saveState(userId, _persisted);
+    _syncStateFromPersisted();
+    return conv;
+  }
+
+  /// Dipanggil saat pengguna menekan tombol "Chat". Idempoten di server:
+  /// pasangan yang sama selalu mendapat room yang sama.
+  ///
+  /// Melempar [ChatDmException] bila gagal (pesan sudah siap tampil).
+  Future<ChatDmResult> openOrCreateConversation({
     required UserSummary peer,
     String? listingId,
     String? listingTitle,
   }) async {
+    final token = _currentAccessToken();
+    if (token == null || token.isEmpty) {
+      throw const ChatDmException(
+        ChatDmFailure.unauthorized,
+        'Sesi login berakhir. Silakan masuk kembali.',
+      );
+    }
+
+    await _synchronized(() async {
+      if (!state.isReady) {
+        await _ensureReadyLocked(token);
+      }
+    });
+    final myId = _myUserId;
+    if (myId == null) {
+      throw const ChatDmException(
+        ChatDmFailure.unknown,
+        'Chat belum siap. Coba lagi.',
+      );
+    }
+    if (peer.id == myId) {
+      throw const ChatDmException(
+        ChatDmFailure.self,
+        'Tidak dapat memulai chat dengan diri sendiri.',
+      );
+    }
+
+    final result = await _chat.startDm(
+      userId: peer.id,
+      listingId: listingId,
+      accessToken: token,
+    );
+    await _synchronized(
+      () => _registerDmResult(
+        result,
+        listingId: listingId,
+        listingTitle: listingTitle,
+      ),
+    );
+    // Room yang sama bisa jadi masih berupa undangan dari peer. Menekan "Chat"
+    // berarti setuju, jadi join sekarang agar pesan lama tampil dan bisa balas.
+    if (state.invites.any((i) => i.roomId == result.roomId)) {
+      try {
+        await acceptInvite(result.roomId);
+      } catch (_) {
+        // Undangan tetap ada di inbox untuk diterima manual.
+      }
+    }
+    return result;
+  }
+
+  Future<void> acceptInvite(String roomId) async {
     final token = _currentAccessToken();
     if (token == null || token.isEmpty) return;
 
@@ -882,65 +1108,61 @@ class DmController extends Notifier<DmState> {
         await _ensureReadyLocked(token);
       }
       final userId = _myUserId;
-      if (userId == null) return;
-
-      final peerMxid = peer.username.isNotEmpty
-          ? _repo.mxidForUsername(peer.username)
-          : (peer.id.startsWith('@') ? peer.id : null);
-      final convKey = peerMxid ?? peer.id;
-
-      var existing = _persisted.conversations[convKey];
-      if (existing == null && peerMxid != null) {
-        existing = _persisted.conversations[peer.id];
+      final session = _session;
+      if (userId == null || session == null) {
+        throw StateError('Akun Matrix belum terhubung.');
       }
+      final invite = _persisted.invites[roomId];
+      if (invite == null) return;
 
-      final convMap = Map<String, DmConversation>.from(_persisted.conversations);
-      final messagesMap = Map<String, List<DmMessage>>.from(
-        _persisted.messages,
-      );
-      if (peerMxid != null && convMap.containsKey(peer.id)) {
-        convMap.remove(peer.id);
-        final oldMsgs = messagesMap.remove(peer.id);
-        if (oldMsgs != null) {
-          messagesMap[peerMxid] = oldMsgs;
+      final invites = Map<String, DmInvite>.from(_persisted.invites)
+        ..remove(roomId);
+      try {
+        await _repo.joinRoom(accessToken: session.accessToken, roomId: roomId);
+      } on MatrixApiError catch (e) {
+        if (e.statusCode == 403 || e.statusCode == 404) {
+          // Undangan ditarik atau room sudah tidak ada.
+          _persisted = _persisted.copyWith(invites: invites);
+          await _store.saveState(userId, _persisted);
+          _syncStateFromPersisted();
+          throw StateError('Undangan chat ini sudah tidak berlaku.');
         }
+        rethrow;
       }
 
-      final knownRooms = peerMxid != null
-          ? _persisted.directRooms[peerMxid]
-          : null;
-      final updated = (existing ??
-              DmConversation(
-                peerUserId: peer.id,
-                peerMxid: peerMxid,
-                roomId: (knownRooms != null && knownRooms.isNotEmpty)
-                    ? knownRooms.first
-                    : null,
-                peerUsername: peer.username,
-                peerDisplayName: peer.displayName,
-                peerAvatarUrl: peer.avatarUrl,
-                lastMessageAt: DateTime.now(),
-              ))
-          .copyWith(
-            peerUserId: peer.id,
-            peerMxid: peerMxid,
-            roomId: existing?.roomId ??
-                ((knownRooms != null && knownRooms.isNotEmpty)
-                    ? knownRooms.first
-                    : null),
-            peerUsername: peer.username.isNotEmpty ? peer.username : null,
-            peerDisplayName: peer.displayName,
-            peerAvatarUrl: peer.avatarUrl,
-            unreadCount: 0,
-            listingId: listingId,
-            listingTitle: listingTitle,
-          );
+      _acceptedInvites.add(invite);
+      _persisted = _persisted.copyWith(invites: invites);
+      await _store.saveState(userId, _persisted);
+      _syncStateFromPersisted();
+      await _pollInboxLocked(token, silent: true);
+    });
+    _restartPollingTimer();
+  }
 
-      convMap[convKey] = updated;
-      _persisted = _persisted.copyWith(
-        conversations: convMap,
-        messages: messagesMap,
-      );
+  Future<void> declineInvite(String roomId) async {
+    final token = _currentAccessToken();
+    if (token == null || token.isEmpty) return;
+
+    await _synchronized(() async {
+      if (!state.isReady) {
+        await _ensureReadyLocked(token);
+      }
+      final userId = _myUserId;
+      final session = _session;
+      if (userId == null || session == null) {
+        throw StateError('Akun Matrix belum terhubung.');
+      }
+      if (!_persisted.invites.containsKey(roomId)) return;
+
+      try {
+        await _repo.leaveRoom(accessToken: session.accessToken, roomId: roomId);
+      } on MatrixApiError catch (e) {
+        // 403/404: undangan sudah tidak berlaku, cukup hapus dari daftar.
+        if (e.statusCode != 403 && e.statusCode != 404) rethrow;
+      }
+      final invites = Map<String, DmInvite>.from(_persisted.invites)
+        ..remove(roomId);
+      _persisted = _persisted.copyWith(invites: invites);
       await _store.saveState(userId, _persisted);
       _syncStateFromPersisted();
     });
@@ -1035,34 +1257,55 @@ class DmController extends Notifier<DmState> {
         throw StateError('Tidak dapat mengirim pesan ke diri sendiri.');
       }
 
-      // Resolve peer MXID & profile details.
+      // Cari percakapan yang ada. Bila belum ada room, minta server membuatnya
+      // lewat POST /api/chat/dm (klien tidak membuat room sendiri).
       var existingConvEntry = _findConversationEntry(recipientUserId);
-      var peerUsername =
-          recipientHint?.username ??
-          existingConvEntry?.value.peerUsername ??
-          '';
-      var peerDisplayName =
-          recipientHint?.displayName ?? existingConvEntry?.value.peerDisplayName;
-      var peerAvatarUrl =
-          recipientHint?.avatarUrl ?? existingConvEntry?.value.peerAvatarUrl;
-      var peerMxid = existingConvEntry?.value.peerMxid;
-
-      if (peerMxid == null || peerMxid.isEmpty) {
-        if (peerUsername.isNotEmpty) {
-          peerMxid = _repo.mxidForUsername(peerUsername);
-        } else if (recipientUserId.startsWith('@') &&
-            recipientUserId.contains(':')) {
-          peerMxid = recipientUserId;
-          peerUsername = MatrixRepository.localpartFromMxid(peerMxid);
-        } else {
-          final profile = await ref
-              .read(userRepositoryProvider)
-              .getProfile(userId: recipientUserId, accessToken: token);
-          peerUsername = profile.username;
-          peerDisplayName ??= profile.displayName;
-          peerAvatarUrl ??= profile.avatarUrl;
-          peerMxid = _repo.mxidForUsername(profile.username);
+      final knownRoom = existingConvEntry == null
+          ? null
+          : ((existingConvEntry.value.roomId ?? '').isNotEmpty
+                ? existingConvEntry.value.roomId
+                : (_persisted
+                          .directRooms[existingConvEntry.value.peerMxid]
+                          ?.firstOrNull));
+      if (knownRoom == null || knownRoom.isEmpty) {
+        var peerUuid = recipientUserId;
+        if (recipientUserId.startsWith('@')) {
+          // Hanya Matrix ID yang diketahui: tanya server siapa pemiliknya.
+          final found = await _chat.resolve([
+            recipientUserId,
+          ], accessToken: token);
+          final peer = found[recipientUserId.toLowerCase()];
+          if (peer == null) {
+            throw StateError('Pengguna ini tidak dikenal.');
+          }
+          peerUuid = peer.userId;
         }
+        final result = await _chat.startDm(
+          userId: peerUuid,
+          listingId: listingId,
+          accessToken: token,
+        );
+        await _registerDmResult(
+          result,
+          listingId: listingId,
+          listingTitle: listingTitle,
+        );
+        existingConvEntry =
+            _findConversationEntry(recipientUserId) ??
+            _findConversationEntry(result.peer.userId);
+      }
+
+      final peerUsername =
+          existingConvEntry?.value.peerUsername ??
+          recipientHint?.username ??
+          '';
+      final peerDisplayName =
+          recipientHint?.displayName ?? existingConvEntry?.value.peerDisplayName;
+      final peerAvatarUrl =
+          recipientHint?.avatarUrl ?? existingConvEntry?.value.peerAvatarUrl;
+      final peerMxid = existingConvEntry?.value.peerMxid;
+      if (peerMxid == null || peerMxid.isEmpty) {
+        throw StateError('Akun chat lawan bicara belum diketahui. Coba lagi.');
       }
 
       if (peerMxid == session.userId) {
@@ -1144,28 +1387,8 @@ class DmController extends Notifier<DmState> {
                 ? _persisted.directRooms[peerMxid]!.first
                 : null);
 
-        var directRooms = Map<String, List<String>>.from(
-          _persisted.directRooms,
-        );
         if (roomId == null || roomId.isEmpty) {
-          roomId = await _repo.createDirectRoom(
-            accessToken: session.accessToken,
-            peerMxid: peerMxid,
-          );
-          final list = List<String>.from(
-            directRooms[peerMxid] ?? const <String>[],
-          );
-          if (!list.contains(roomId)) {
-            list.insert(0, roomId);
-          }
-          directRooms[peerMxid] = list;
-          try {
-            await _repo.setDirectRoomsAccountData(
-              accessToken: session.accessToken,
-              myMxid: session.userId,
-              directMap: directRooms,
-            );
-          } catch (_) {}
+          throw StateError('Room chat belum tersedia. Coba lagi.');
         }
 
         final eventId = await _repo.sendTextMessage(
@@ -1213,7 +1436,6 @@ class DmController extends Notifier<DmState> {
 
         _persisted = _persisted.copyWith(
           seenEventIds: seen,
-          directRooms: directRooms,
           messages: updatedMessages,
           conversations: latestConvs,
         );
@@ -1267,11 +1489,10 @@ class DmController extends Notifier<DmState> {
       final entry = _findConversationEntry(peerIdentifier);
       final peerMxid =
           entry?.value.peerMxid ??
-          (peerIdentifier.startsWith('@')
-              ? peerIdentifier
-              : _repo.mxidForUsername(
-                  entry?.value.peerUsername ?? peerIdentifier,
-                ));
+          (peerIdentifier.startsWith('@') ? peerIdentifier : null);
+      if (peerMxid == null || peerMxid.isEmpty) {
+        throw StateError('Akun chat lawan bicara belum diketahui.');
+      }
 
       final ignored = Set<String>.from(_persisted.ignoredMxids);
       if (blocked) {
@@ -1332,6 +1553,8 @@ class DmController extends Notifier<DmState> {
       myDeviceId: _session?.deviceId,
       homeserverUrl: _session?.homeserverUrl ?? _repo.homeserverUrl,
       conversations: convs,
+      invites: _persisted.invites.values.toList()
+        ..sort((a, b) => b.receivedAt.compareTo(a.receivedAt)),
       messagesByUser: Map<String, List<DmMessage>>.unmodifiable(
         _persisted.messages,
       ),
@@ -1354,6 +1577,9 @@ class DmController extends Notifier<DmState> {
       if (error.errcode == 'M_FORBIDDEN' || error.statusCode == 403) {
         return 'Tidak memiliki izin untuk mengirim pesan di room Matrix ini.';
       }
+      return error.message;
+    }
+    if (error is ChatDmException) {
       return error.message;
     }
     if (error is ApiError) {

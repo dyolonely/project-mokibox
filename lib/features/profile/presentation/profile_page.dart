@@ -518,6 +518,7 @@ class _ProfilePageState extends State<ProfilePage> {
                         Navigator.of(context, rootNavigator: true).push(
                           MaterialPageRoute(
                             builder: (_) => DmChatPage(
+                              startChat: true,
                               peerUserId: profile.id,
                               peerHint: UserSummary(
                                 id: profile.id,

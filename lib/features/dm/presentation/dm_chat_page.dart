@@ -6,6 +6,7 @@ import '../../../core/media/avatar_helper.dart';
 import '../../auth/providers/auth_controller.dart';
 import '../../feed/models/video.dart';
 import '../../profile/presentation/profile_page.dart';
+import '../data/chat_api_repository.dart';
 import '../models/dm_models.dart';
 import '../providers/dm_controller.dart';
 
@@ -15,6 +16,7 @@ class DmChatPage extends ConsumerStatefulWidget {
     this.peerHint,
     this.listingId,
     this.listingTitle,
+    this.startChat = false,
     super.key,
   });
 
@@ -22,6 +24,11 @@ class DmChatPage extends ConsumerStatefulWidget {
   final UserSummary? peerHint;
   final String? listingId;
   final String? listingTitle;
+
+  /// `true` bila halaman dibuka dari tombol "Chat" (profil, listing, pilih
+  /// pengguna): minta server membuat/membuka room lewat POST /api/chat/dm.
+  /// `false` untuk membuka percakapan yang sudah ada dari daftar chat.
+  final bool startChat;
 
   @override
   ConsumerState<DmChatPage> createState() => _DmChatPageState();
@@ -31,6 +38,8 @@ class _DmChatPageState extends ConsumerState<DmChatPage> {
   final _textController = TextEditingController();
   late final DmController _dmController;
   bool _sending = false;
+  bool _starting = false;
+  ChatDmException? _startError;
 
   @override
   void initState() {
@@ -38,18 +47,47 @@ class _DmChatPageState extends ConsumerState<DmChatPage> {
     _dmController = ref.read(dmControllerProvider.notifier);
     Future.microtask(() async {
       if (!mounted) return;
-      if (widget.peerHint != null) {
-        await _dmController.openOrCreateConversation(
-          peer: widget.peerHint!,
-          listingId: widget.listingId,
-          listingTitle: widget.listingTitle,
-        );
+      if (widget.startChat && widget.peerHint != null) {
+        await _startChat();
       }
       if (!mounted) return;
       _dmController.setActiveConversation(widget.peerUserId);
       await _dmController.pollInbox(silent: true);
     });
   }
+
+  Future<void> _startChat() async {
+    final peer = widget.peerHint;
+    if (peer == null || _starting) return;
+    setState(() {
+      _starting = true;
+      _startError = null;
+    });
+    try {
+      await _dmController.openOrCreateConversation(
+        peer: peer,
+        listingId: widget.listingId,
+        listingTitle: widget.listingTitle,
+      );
+    } on ChatDmException catch (e) {
+      if (mounted) setState(() => _startError = e);
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _startError = const ChatDmException(
+            ChatDmFailure.unknown,
+            'Chat gagal dimulai. Coba lagi.',
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _starting = false);
+    }
+  }
+
+  /// Alasan 404/400 sengaja tidak dibedakan server; tidak ada gunanya mencoba
+  /// mengirim pesan setelahnya.
+  bool get _composerLocked => _startError != null && !_startError!.retryable;
 
   @override
   void dispose() {
@@ -64,7 +102,7 @@ class _DmChatPageState extends ConsumerState<DmChatPage> {
 
   Future<void> _send() async {
     final text = _textController.text.trim();
-    if (text.isEmpty || _sending) return;
+    if (text.isEmpty || _sending || _composerLocked) return;
     final dm = ref.read(dmControllerProvider);
     if (dm.needsMatrixLogin) {
       final ok = await _dmController.connectMatrix();
@@ -82,6 +120,9 @@ class _DmChatPageState extends ConsumerState<DmChatPage> {
       );
     } catch (e) {
       if (mounted) {
+        // Pesan gagal sebelum sempat dibuat (mis. room belum bisa dibuat):
+        // kembalikan teks agar tidak hilang.
+        if (_textController.text.isEmpty) _textController.text = text;
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(SnackBar(content: Text('Gagal mengirim: $e')));
@@ -165,10 +206,7 @@ class _DmChatPageState extends ConsumerState<DmChatPage> {
   }
 
   void _showMatrixInfoDialog(DmState dm, DmConversation? conv) {
-    final peerHandle = conv?.peerMxid ??
-        (widget.peerHint?.username.isNotEmpty == true
-            ? '@${widget.peerHint!.username.toLowerCase()}:chat.mokibox.my.id'
-            : '-');
+    final peerHandle = conv?.peerMxid ?? '-';
     showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -383,6 +421,37 @@ class _DmChatPageState extends ConsumerState<DmChatPage> {
                 ],
               ),
             ),
+          if (_starting) const LinearProgressIndicator(minHeight: 2),
+          if (_startError != null)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              color: const Color(0xFF1A1214),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.error_outline_rounded,
+                    size: 18,
+                    color: Colors.orangeAccent,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _startError!.message,
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        color: Colors.white70,
+                      ),
+                    ),
+                  ),
+                  if (_startError!.retryable)
+                    TextButton(
+                      onPressed: _starting ? null : _startChat,
+                      child: const Text('Coba lagi'),
+                    ),
+                ],
+              ),
+            ),
           if (dm.needsMatrixLogin && !dm.isInitializing)
             Container(
               width: double.infinity,
@@ -511,6 +580,7 @@ class _DmChatPageState extends ConsumerState<DmChatPage> {
                     Expanded(
                       child: TextField(
                         controller: _textController,
+                        enabled: !_composerLocked,
                         minLines: 1,
                         maxLines: 5,
                         textInputAction: TextInputAction.newline,
@@ -542,7 +612,7 @@ class _DmChatPageState extends ConsumerState<DmChatPage> {
                     ),
                     const SizedBox(width: 8),
                     IconButton.filled(
-                      onPressed: _sending ? null : _send,
+                      onPressed: (_sending || _composerLocked) ? null : _send,
                       style: IconButton.styleFrom(
                         backgroundColor: const Color(0xFFC6F432),
                         foregroundColor: Colors.black,

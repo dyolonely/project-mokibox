@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/config/app_config.dart';
 import '../core/network/api_client.dart';
 import '../features/auth/providers/auth_controller.dart';
+import '../features/dm/data/chat_api_repository.dart';
 import '../features/feed/data/feed_repository.dart';
 import '../features/marketplace/data/marketplace_repository.dart';
 import '../features/live/data/live_repository.dart';
@@ -49,4 +50,8 @@ final marketplaceRepositoryProvider = Provider<MarketplaceRepository>(
 
 final liveRepositoryProvider = Provider<LiveRepository>(
   (ref) => LiveRepository(ref.watch(apiClientProvider)),
+);
+
+final chatApiRepositoryProvider = Provider<ChatApiRepository>(
+  (ref) => ChatApiRepository(ref.watch(apiClientProvider)),
 );
